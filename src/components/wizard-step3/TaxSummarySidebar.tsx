@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { ShieldCheck, ChevronDown, ChevronUp, Layers } from 'lucide-react';
 import { useTaxFiling } from '../../contexts/TaxFilingContext';
+import { adminApi } from '../../services/admin.api';
 
 const formatVndMoney = (val?: number | null): string => {
   if (val === undefined || val === null || isNaN(val)) return '0 đ';
@@ -10,13 +11,29 @@ const formatVndMoney = (val?: number | null): string => {
 export const TaxSummarySidebar: React.FC = () => {
   const { activeProfile, dependents, latestAuditResult } = useTaxFiling();
   const [showBracketsDetail, setShowBracketsDetail] = useState(false);
+  const [personalYearlyRate, setPersonalYearlyRate] = useState<number>(132000000);
+
+  useEffect(() => {
+    let isMounted = true;
+    adminApi.getPublicSettings()
+      .then((res) => {
+        if (isMounted && res.success && res.data?.personalDeductionYearly) {
+          setPersonalYearlyRate(Number(res.data.personalDeductionYearly));
+        }
+      })
+      .catch((err) => {
+        console.warn('[TaxSummarySidebar] Không thể nạp tham số thuế:', err);
+      });
+
+    return () => { isMounted = false; };
+  }, []);
 
   const calc = latestAuditResult?.calculation;
   const summary = activeProfile?.financialSummary;
 
   // Dữ liệu từ Audit Service thật (ưu tiên calc nếu đã chạy audit)
   const totalIncome = calc?.grossIncome ?? summary?.totalTaxableIncome ?? 0;
-  const personalDeduction = calc?.personalDeduction ?? summary?.personalDeductionAmount ?? 132000000;
+  const personalDeduction = calc?.personalDeduction ?? summary?.personalDeductionAmount ?? personalYearlyRate;
   const dependentDeduction = calc?.dependentDeduction ?? summary?.dependentDeductionAmount ?? 0;
   const insuranceDeduction = calc?.insuranceDeduction ?? summary?.insuranceDeductionAmount ?? 0;
   const charityDeduction = calc?.charityDeduction ?? 0;

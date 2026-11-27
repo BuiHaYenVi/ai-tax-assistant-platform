@@ -6,7 +6,10 @@ import {
   FileSpreadsheet, 
   FileText, 
   CheckCircle2, 
-  Clock 
+  Clock,
+  Loader2,
+  Printer,
+  ShieldCheck
 } from 'lucide-react';
 
 interface ExportXmlSectionProps {
@@ -14,13 +17,21 @@ interface ExportXmlSectionProps {
   onWatchVideoGuide?: () => void;
   onDownloadSchedule?: () => void;
   onDownloadPdfReport?: () => void;
+  onPrintPdfReport?: () => void;
+  isExportingXml?: boolean;
+  isExportingPdf?: boolean;
+  isExportingSchedule?: boolean;
 }
 
 export const ExportXmlSection: React.FC<ExportXmlSectionProps> = ({
   onDownloadXml,
   onWatchVideoGuide,
   onDownloadSchedule,
-  onDownloadPdfReport
+  onDownloadPdfReport,
+  onPrintPdfReport,
+  isExportingXml = false,
+  isExportingPdf = false,
+  isExportingSchedule = false,
 }) => {
   return (
     <div className="bg-white border border-slate-200/90 rounded-2xl p-5 shadow-xs space-y-4">
@@ -32,93 +43,142 @@ export const ExportXmlSection: React.FC<ExportXmlSectionProps> = ({
           </div>
           <div>
             <h3 className="font-extrabold text-slate-900 text-sm tracking-tight">
-              Nộp hồ sơ quyết toán trực tuyến lên Cổng Thuế Điện Tử
+              Xuất hồ sơ quyết toán &amp; Nộp trực tuyến lên Cổng Thuế
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              Chuẩn hóa dữ liệu tờ khai 02/QTT-TNCN tương thích 100% với hệ thống Tổng cục Thuế
+              Chuẩn hóa dữ liệu tờ khai 02/QTT-TNCN tương thích 100% với hệ thống Tổng cục Thuế Việt Nam
             </p>
           </div>
         </div>
       </div>
 
-      {/* 2. Grid 2 Functional Boxes */}
+      {/* 2. Grid 2 Functional Boxes: XML File & PDF Report */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {/* Box 1: Official XML File */}
         <div className="border-2 border-emerald-400/90 bg-[#f4fbf8] rounded-2xl p-4 flex flex-col justify-between space-y-3 shadow-2xs">
           <div className="space-y-1.5">
-            <h4 className="font-extrabold text-slate-900 text-xs flex items-center gap-1.5">
-              <span>&lt;&gt;</span>
-              <span>Tệp Tờ Khai Chính Thức (.XML)</span>
-            </h4>
+            <div className="flex items-center justify-between">
+              <h4 className="font-extrabold text-slate-900 text-xs flex items-center gap-1.5">
+                <span className="font-mono text-emerald-700 bg-emerald-100/70 px-1.5 py-0.5 rounded text-[11px]">&lt;XML&gt;</span>
+                <span>Tờ Khai Chính Thức (.XML)</span>
+              </h4>
+              <span className="text-[10px] bg-emerald-100 text-emerald-800 font-bold px-2 py-0.5 rounded-full">
+                Mẫu 02/QTT-TNCN
+              </span>
+            </div>
 
             <p className="text-[11px] text-slate-600 leading-relaxed">
-              Tải file dữ liệu tờ khai 02/QTT-TNCN (.XML) chuẩn định dạng XSD của Tổng cục Thuế Việt Nam.
+              Tải file dữ liệu tờ khai 02/QTT-TNCN (.XML) chuẩn định dạng XSD của Tổng cục Thuế Việt Nam để nộp trực tuyến lên Cổng Thuế hoặc eTax Mobile.
             </p>
 
             <span className="text-[10px] text-emerald-800 font-semibold flex items-center gap-1 pt-0.5">
-              <CheckCircle2 className="w-3 h-3 text-emerald-700" />
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
               <span>Tương thích thuedientu.gdt.gov.vn &amp; eTax Mobile</span>
             </span>
           </div>
 
           <button
             onClick={onDownloadXml}
-            className="w-full bg-[#046a4e] hover:bg-[#03543e] active:scale-[0.99] text-white text-xs font-bold py-2.5 px-3 rounded-xl transition-all shadow-xs flex items-center justify-center gap-2 cursor-pointer"
+            disabled={isExportingXml}
+            className="w-full bg-[#046a4e] hover:bg-[#03543e] active:scale-[0.99] disabled:opacity-75 disabled:cursor-not-allowed text-white text-xs font-bold py-2.5 px-3 rounded-xl transition-all shadow-xs flex items-center justify-center gap-2 cursor-pointer"
           >
-            <Download className="w-3.5 h-3.5 text-emerald-200" />
-            <span>Tải file dữ liệu tờ khai 02/QTT-TNCN (.XML)</span>
+            {isExportingXml ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 text-emerald-200 animate-spin" />
+                <span>Đang trích xuất dữ liệu XML...</span>
+              </>
+            ) : (
+              <>
+                <Download className="w-3.5 h-3.5 text-emerald-200" />
+                <span>Tải file dữ liệu tờ khai 02/QTT-TNCN (.XML)</span>
+              </>
+            )}
           </button>
         </div>
 
-        {/* Box 2: Express Submission Video Guide */}
-        <div className="border border-blue-200/90 bg-blue-50/20 rounded-2xl p-4 flex flex-col justify-between space-y-3 shadow-2xs">
+        {/* Box 2: Official Settlement PDF Report */}
+        <div className="border-2 border-indigo-200/90 bg-[#f8f9ff] rounded-2xl p-4 flex flex-col justify-between space-y-3 shadow-2xs">
           <div className="space-y-1.5">
-            <h4 className="font-extrabold text-slate-900 text-xs flex items-center gap-1.5 text-blue-900">
-              <PlayCircle className="w-3.5 h-3.5 text-blue-600" />
-              <span>Hướng Dẫn Nộp Tốc Hành</span>
-            </h4>
+            <div className="flex items-center justify-between">
+              <h4 className="font-extrabold text-slate-900 text-xs flex items-center gap-1.5 text-indigo-950">
+                <FileText className="w-3.5 h-3.5 text-indigo-600" />
+                <span>Báo Cáo Giải Trình Quyết Toán (PDF)</span>
+              </h4>
+              <span className="text-[10px] bg-indigo-100 text-indigo-800 font-bold px-2 py-0.5 rounded-full">
+                Chuẩn A4
+              </span>
+            </div>
 
             <p className="text-[11px] text-slate-600 leading-relaxed">
-              Xem video trực quan 30 giây hướng dẫn đăng nhập bằng VNeID / MST và tải tệp lên cổng thuế điện tử.
+              Xuất phiếu tổng hợp số liệu chi tiết (7 bậc thuế, chứng từ khấu trừ, người phụ thuộc và kết quả 15 quy tắc thẩm tra) kèm dấu xác thực điện tử.
             </p>
 
-            <span className="text-[10px] text-slate-400 flex items-center gap-1 pt-0.5">
-              <Clock className="w-3 h-3 text-slate-400" />
-              <span>Thời gian thực hiện: chỉ từ 2 đến 3 phút</span>
+            <span className="text-[10px] text-indigo-700 font-semibold flex items-center gap-1 pt-0.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+              <span>Bản in giải trình nộp kèm hồ sơ quyết toán hoặc lưu trữ</span>
             </span>
           </div>
 
-          <button
-            onClick={onWatchVideoGuide}
-            className="w-full bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold py-2.5 px-3 rounded-xl transition-all shadow-2xs flex items-center justify-center gap-2 cursor-pointer"
-          >
-            <PlayCircle className="w-3.5 h-3.5 text-slate-500" />
-            <span>Xem video hướng dẫn nộp 30 giây trên Cổng Thuế</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={onDownloadPdfReport}
+              disabled={isExportingPdf}
+              className="flex-1 bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99] disabled:opacity-75 disabled:cursor-not-allowed text-white text-xs font-bold py-2.5 px-3 rounded-xl transition-all shadow-xs flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              {isExportingPdf ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 text-indigo-200 animate-spin" />
+                  <span>Đang khởi tạo PDF...</span>
+                </>
+              ) : (
+                <>
+                  <Download className="w-3.5 h-3.5 text-indigo-200" />
+                  <span>Xuất báo cáo giải trình (PDF)</span>
+                </>
+              )}
+            </button>
+
+            {onPrintPdfReport && (
+              <button
+                onClick={onPrintPdfReport}
+                className="bg-white hover:bg-slate-50 border border-indigo-200 text-indigo-700 text-xs font-semibold py-2.5 px-2.5 rounded-xl transition-all shadow-2xs flex items-center justify-center gap-1 cursor-pointer shrink-0"
+                title="Mở xem trước & In ấn trực tiếp khổ A4"
+              >
+                <Printer className="w-3.5 h-3.5 text-indigo-600" />
+                <span className="hidden sm:inline">In A4</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* 3. Supplementary Attachments Footer */}
+      {/* 3. Auxiliary Submissions & Guides Footer */}
       <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
-        <span className="text-slate-400 text-[11px]">
-          Hồ sơ giải trình bổ sung đi kèm:
-        </span>
+        <div className="flex items-center gap-2 text-slate-500 text-[11px]">
+          <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+          <span>Thời gian nộp điện tử: chỉ từ 2 đến 3 phút</span>
+        </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={onDownloadSchedule}
+            onClick={onWatchVideoGuide}
             className="bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-[11px] font-medium px-3 py-1.5 rounded-xl transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer"
           >
-            <FileSpreadsheet className="w-3.5 h-3.5 text-slate-500" />
-            <span>Tờ Bảng kê đính kèm 02-1/BK-TNCN</span>
+            <PlayCircle className="w-3.5 h-3.5 text-blue-600" />
+            <span>Hướng dẫn nộp 30s</span>
           </button>
 
           <button
-            onClick={onDownloadPdfReport}
-            className="bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-[11px] font-medium px-3 py-1.5 rounded-xl transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer"
+            onClick={onDownloadSchedule}
+            disabled={isExportingSchedule}
+            className="bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-[11px] font-medium px-3 py-1.5 rounded-xl transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer disabled:opacity-75 disabled:cursor-not-allowed"
           >
-            <FileText className="w-3.5 h-3.5 text-red-500" />
-            <span>Phiếu tổng hợp số liệu giải trình PDF</span>
+            {isExportingSchedule ? (
+              <Loader2 className="w-3.5 h-3.5 text-slate-500 animate-spin" />
+            ) : (
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+            )}
+            <span>Tờ Bảng kê 02-1/BK-TNCN</span>
           </button>
         </div>
       </div>

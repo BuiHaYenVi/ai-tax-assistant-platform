@@ -753,13 +753,13 @@ CREATE POLICY rls_system_settings_admin_manager ON system_settings
     TO PUBLIC
     USING (is_admin_manager());
 
--- User: Chỉ đọc các tham số đang kích hoạt (phục vụ tính toán trên giao diện)
+-- User & Khách công khai: Đọc các tham số đang kích hoạt (phục vụ tính toán và hiển thị giao diện)
 CREATE POLICY rls_system_settings_user ON system_settings
     FOR SELECT
     TO PUBLIC
-    USING (current_app_user_role() = 'user' AND is_active = true);
+    USING (is_active = true);
 
--- Biểu thuế lũy tiến: Super admin quản lý, Admin manager & User chỉ đọc
+-- Biểu thuế lũy tiến: Super admin quản lý, Toàn bộ hệ thống & User đọc các bậc đang kích hoạt
 CREATE POLICY rls_progressive_tax_brackets_super_admin ON progressive_tax_brackets
     FOR ALL
     TO PUBLIC
@@ -769,7 +769,7 @@ CREATE POLICY rls_progressive_tax_brackets_super_admin ON progressive_tax_bracke
 CREATE POLICY rls_progressive_tax_brackets_read ON progressive_tax_brackets
     FOR SELECT
     TO PUBLIC
-    USING (is_admin_manager() OR (current_app_user_role() = 'user' AND is_active = true));
+    USING (is_active = true);
 
 -- ==============================================================================
 -- 14.8. RLS CHO BẢNG: RAG_LEGAL_DOCUMENTS (Kho tri thức pháp lý)
@@ -949,6 +949,21 @@ INSERT INTO system_settings (
 ('late_payment_penalty_rate_per_day', 'rate', 'Tỷ lệ tính tiền chậm nộp thuế trên mỗi ngày quá hạn', 'Luật Quản lý Thuế 2019', 0.03, '%/ngày', true, '2020-07-01')
 ON CONFLICT (setting_key) DO UPDATE 
 SET numeric_value = EXCLUDED.numeric_value, updated_at = CLOCK_TIMESTAMP();
+
+-- Cấu hình mặc định cho Biểu thuế lũy tiến từng phần dạng JSONB trong system_settings
+INSERT INTO system_settings (
+    setting_key, category, description, legal_basis, json_value, unit, is_active, effective_from
+) VALUES (
+    'progressive_tax_brackets',
+    'tax_brackets',
+    'Biểu thuế lũy tiến từng phần (7 bậc động)',
+    'Điều 22 Luật Thuế TNCN & TT 111/2013',
+    '[{"bracket":1,"min":0,"max":5000000,"rate":5},{"bracket":2,"min":5000000,"max":10000000,"rate":10},{"bracket":3,"min":10000000,"max":18000000,"rate":15},{"bracket":4,"min":18000000,"max":32000000,"rate":20},{"bracket":5,"min":32000000,"max":52000000,"rate":25},{"bracket":6,"min":52000000,"max":80000000,"rate":30},{"bracket":7,"min":80000000,"max":null,"rate":35}]'::jsonb,
+    'bậc',
+    true,
+    '2026-01-01'
+) ON CONFLICT (setting_key) DO UPDATE
+SET json_value = EXCLUDED.json_value, updated_at = CLOCK_TIMESTAMP();
 
 -- ------------------------------------------------------------------------------
 -- 16.3. Seed Data: Biểu thuế lũy tiến từng phần (7 bậc thuế chuẩn)

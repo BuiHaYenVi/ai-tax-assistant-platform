@@ -133,8 +133,8 @@ async function runTestSuite() {
       personalDeductionMonths: 12,
       taxDeducted: 0,
     });
-    // TNTT = 500.000đ x 5% = 25.000đ <= 50.000đ
-    assert(calcCase4.taxPayable === 25000, '1.4 Số thuế phát sinh thêm = 25.000 VNĐ');
+    // TNTT = 500.000đ x 5% = 25.000đ <= 50.000đ (Được miễn nộp nên taxPayable = 0)
+    assert(calcCase4.taxPayable === 0, '1.4 Số thuế phát sinh thêm được miễn nộp theo NĐ 126 (taxPayable = 0 VNĐ)');
     assert(calcCase4.isExemptUnder50k === true, '1.4 Đạt điều kiện miễn nộp thuế phát sinh <= 50.000 VNĐ');
 
     console.log('');

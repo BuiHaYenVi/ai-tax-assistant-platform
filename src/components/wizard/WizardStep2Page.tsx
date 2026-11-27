@@ -34,6 +34,7 @@ export const WizardStep2Page: React.FC<WizardStep2PageProps> = ({
   const { 
     activeProfile, 
     incomeSources, 
+    documents,
     addIncomeSource, 
     updateIncomeSource, 
     removeIncomeSource, 
@@ -49,6 +50,7 @@ export const WizardStep2Page: React.FC<WizardStep2PageProps> = ({
   // Scan modal & Rule Engine
   const [isViewScanOpen, setIsViewScanOpen] = useState(false);
   const [scanModalProps, setScanModalProps] = useState<Partial<ViewScanModalProps>>({});
+  const [lastUploadedResult, setLastUploadedResult] = useState<OcrExtractedResult | null>(null);
   const [isRuleEngineOpen, setIsRuleEngineOpen] = useState(false);
   const [isScanningRules, setIsScanningRules] = useState(false);
 
@@ -97,23 +99,51 @@ export const WizardStep2Page: React.FC<WizardStep2PageProps> = ({
     }
   };
 
-  // Xem bản scan chứng từ
-  const handleViewScan = (source?: IncomeSourceDto) => {
+  // Xem bản scan chứng từ gốc thực tế
+  const handleViewScan = (source?: IncomeSourceDto, extracted?: OcrExtractedResult) => {
+    const target = extracted || lastUploadedResult;
+
     if (source) {
+      // Tìm chứng từ tương ứng trong danh sách documents của context
+      const matchedDoc = documents.find((d) => 
+        (source.eCertificateCode && d.id === source.eCertificateCode) ||
+        (source.payerMst && d.extractedData?.tax_code_issuer === source.payerMst) ||
+        (source.payerMst && d.fileName.includes(source.payerMst))
+      );
+
       setScanModalProps({
-        fileName: source.eCertificateCode ? `Chung_tu_${source.payerMst}.pdf` : 'Chung_Tu_Khau_Tru_2024.pdf',
+        fileName: matchedDoc?.fileName || (source.eCertificateCode ? `Chung_tu_${source.payerMst}.pdf` : `${source.payerName}_ChungTu.pdf`),
         payerName: source.payerName,
         payerMst: source.payerMst,
         grossIncome: Number(source.totalTaxableIncome || source.totalIncomeGross || 0),
         taxWithheld: Number(source.taxWithheld || 0),
+        fileUrl: matchedDoc?.fileUrl,
+        mimeType: matchedDoc?.mimeType,
+        documentId: matchedDoc?.id,
+        extractedData: matchedDoc?.extractedData,
+      });
+    } else if (target) {
+      setScanModalProps({
+        fileName: target.fileName,
+        payerName: target.companyName,
+        payerMst: target.taxCode,
+        grossIncome: target.totalIncome,
+        taxWithheld: target.taxWithheld,
+        fileUrl: target.fileUrl,
+        previewUrl: target.previewUrl,
+        mimeType: target.mimeType,
+        documentId: target.documentId,
+        extractedData: target.extractedData,
       });
     } else {
       setScanModalProps({
-        fileName: 'Chung_Tu_Khau_Tru_2024.pdf',
-        payerName: 'Công ty Cổ phần Công nghệ ABC',
-        payerMst: '0312345678',
-        grossIncome: 180000000,
-        taxWithheld: 14200000,
+        fileName: 'Chua_co_chung_tu.pdf',
+        payerName: 'Chưa có chứng từ nào được tải lên',
+        payerMst: '',
+        grossIncome: 0,
+        taxWithheld: 0,
+        fileUrl: undefined,
+        previewUrl: undefined,
       });
     }
     setIsViewScanOpen(true);
@@ -121,6 +151,7 @@ export const WizardStep2Page: React.FC<WizardStep2PageProps> = ({
 
   // Xử lý sau khi quét OCR chứng từ thành công
   const handleOcrScanSuccess = (extracted: OcrExtractedResult) => {
+    setLastUploadedResult(extracted);
     toast.success(
       '✓ Quét OCR chứng từ thành công!', 
       `Bóc tách: ${extracted.companyName} (${new Intl.NumberFormat('vi-VN').format(extracted.totalIncome)} VNĐ)`
@@ -143,6 +174,11 @@ export const WizardStep2Page: React.FC<WizardStep2PageProps> = ({
       payerMst: extracted.taxCode,
       grossIncome: extracted.totalIncome,
       taxWithheld: extracted.taxWithheld,
+      fileUrl: extracted.fileUrl,
+      previewUrl: extracted.previewUrl,
+      mimeType: extracted.mimeType,
+      documentId: extracted.documentId,
+      extractedData: extracted.extractedData,
     });
     setIsIncomeModalOpen(true);
   };
@@ -261,10 +297,11 @@ export const WizardStep2Page: React.FC<WizardStep2PageProps> = ({
               {/* Smart OCR Upload Box */}
               <OcrUploader
                 onScanSuccess={handleOcrScanSuccess}
-                onViewScan={() => handleViewScan()}
+                onViewScan={(ext) => handleViewScan(undefined, ext)}
                 onOpenMobileCamera={() => {
                   alert('Vui lòng quét mã QR trên màn hình bằng ứng dụng eTax Mobile');
                 }}
+                onEditExtracted={handleOcrScanSuccess}
               />
 
               {/* Section: Danh mục nguồn thu nhập */}

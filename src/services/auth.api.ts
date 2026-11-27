@@ -13,6 +13,8 @@ import type {
   UserProfileDto,
   UpdateUserProfileDto,
   ChangePasswordDto,
+  ForgotPasswordRequestDto,
+  ResetPasswordRequestDto,
 } from '../types/business.types';
 
 export const authApi = {
@@ -70,6 +72,22 @@ export const authApi = {
    */
   async changePassword(payload: ChangePasswordDto): Promise<ApiResponse<null>> {
     return apiClient.put<null>('/users/change-password', payload);
+  },
+
+  /**
+   * Gửi mã OTP khôi phục mật khẩu qua email
+   * POST /auth/forgot-password
+   */
+  async forgotPassword(payload: ForgotPasswordRequestDto): Promise<ApiResponse<null>> {
+    return apiClient.post<null>('/auth/forgot-password', payload);
+  },
+
+  /**
+   * Xác thực mã OTP và đặt lại mật khẩu mới
+   * POST /auth/reset-password
+   */
+  async resetPassword(payload: ResetPasswordRequestDto): Promise<ApiResponse<null>> {
+    return apiClient.post<null>('/auth/reset-password', payload);
   },
 };
 

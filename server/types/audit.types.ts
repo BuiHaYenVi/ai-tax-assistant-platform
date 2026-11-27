@@ -115,6 +115,15 @@ export interface AuditContext {
     proofDocumentId: string | null;
   }>;
   calculation: TaxCalculationBreakdown;
+  systemConfig?: {
+    withholdingThreshold?: number;
+    withholdingFlatRate?: number;
+    baseSalary?: number;
+    maxInsuranceBaseMultiplier?: number;
+    socialInsuranceRate?: number;
+    healthInsuranceRate?: number;
+    unemploymentInsuranceRate?: number;
+  };
 }
 
 /**
@@ -138,11 +147,16 @@ export interface AuditRunResponseDto {
  * DTO yêu cầu tính thử nhanh (không lưu DB)
  */
 export interface QuickCalculationRequestDto {
-  grossIncome: number;
+  profileId?: string;
+  grossIncome?: number;
   dependentsCount?: number;
   dependentMonthsTotal?: number;
   insuranceAmount?: number;
   charityAmount?: number;
   taxWithheld?: number;
   monthsInYear?: number;
+  voluntaryPensionDeduction?: number;
+  // Tham số mô phỏng động (Dynamic simulation parameters)
+  additionalDependents?: number;
+  additionalPension?: number;
 }

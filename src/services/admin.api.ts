@@ -18,9 +18,14 @@ export const adminApi = {
   /**
    * Lấy danh mục tham số thuế công khai và biểu lũy tiến 7 bậc (Public, không cần Bearer token)
    * GET /settings/public
+   * Sử dụng timestamp param `_t` để chống cache trình duyệt mà vẫn giữ request ở dạng CORS Simple Request
    */
   async getPublicSettings(): Promise<ApiResponse<PublicSettingsDto>> {
-    return apiClient.get<PublicSettingsDto>('/settings/public');
+    return apiClient.get<PublicSettingsDto>('/settings/public', {
+      params: {
+        _t: Date.now(),
+      },
+    });
   },
 
   /**

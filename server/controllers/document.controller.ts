@@ -115,6 +115,30 @@ export class DocumentController {
   }
 
   /**
+   * Endpoint: GET /api/documents/:id/file
+   * Xem trước tệp tin chứng từ gốc trực tiếp (hỗ trợ hiển thị inline ảnh/PDF)
+   */
+  public async getFile(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      if (!req.user) {
+        throw new UnauthorizedError('Phiên xác thực không tồn tại.');
+      }
+      if (!req.dbClient) {
+        throw new Error('Database Session Client không được khởi tạo.');
+      }
+
+      const documentId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+      const fileInfo = await documentService.getDocumentFilePath(req.user, documentId, req.dbClient);
+
+      res.setHeader('Content-Type', fileInfo.mimeType || 'application/octet-stream');
+      res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(fileInfo.fileName)}"`);
+      res.sendFile(fileInfo.absolutePath);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
    * Endpoint: PUT /api/documents/:id/confirm
    * Xác nhận số liệu sau khi đối soát (chuyển trạng thái sang verified_manual)
    * Trả về: HTTP 200 OK
@@ -140,6 +164,42 @@ export class DocumentController {
         success: true,
         statusCode: 200,
         message: 'Xác nhận số liệu chứng từ thành công.',
+        data: result,
+        timestamp: new Date().toISOString(),
+      };
+
+      res.status(200).json(response);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Endpoint: POST /api/documents/:id/sync-taxpayer
+   * Đồng bộ có chọn lọc các trường thông tin cá nhân từ chứng từ vào hồ sơ User
+   * Trả về: HTTP 200 OK
+   */
+  public async syncTaxpayerProfile(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      if (!req.user) {
+        throw new UnauthorizedError('Phiên xác thực không tồn tại.');
+      }
+      if (!req.dbClient) {
+        throw new Error('Database Session Client không được khởi tạo.');
+      }
+
+      const documentId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+      const result = await documentService.syncTaxpayerProfile(
+        req.user,
+        documentId,
+        req.body,
+        req.dbClient
+      );
+
+      const response: ApiResponse = {
+        success: true,
+        statusCode: 200,
+        message: `Đồng bộ thành công ${result.updatedFields.length} trường thông tin cá nhân vào hồ sơ người dùng.`,
         data: result,
         timestamp: new Date().toISOString(),
       };

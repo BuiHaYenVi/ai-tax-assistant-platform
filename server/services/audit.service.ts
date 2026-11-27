@@ -5,7 +5,12 @@
 
 import { PoolClient } from 'pg';
 import { auditRepository } from '../repositories/audit.repository';
-import { TaxCalculatorEngine } from '../engines/tax-calculator.engine';
+import { adminRepository } from '../repositories/admin.repository';
+import { settingRepository } from '../repositories/setting.repository';
+import { settingService } from './setting.service';
+import { pool } from '../config/database';
+import { maskCccd, maskMst } from '../utils/data-masking.util';
+import { TaxCalculatorEngine, DynamicTaxConfig } from '../engines/tax-calculator.engine';
 import { ruleEngine } from '../engines/rule-engine';
 import { 
   AuditContext, 
@@ -23,14 +28,125 @@ import {
 
 export class AuditService {
   /**
-   * Tính thử nhanh số thuế TNCN và bảng kê 7 bậc (không lưu database)
+   * Tải bộ cấu hình tham số thuế và biểu lũy tiến động mới nhất từ CSDL thông qua settingService
    */
-  public calculateQuickTax(dto: QuickCalculationRequestDto): TaxCalculationBreakdown {
-    if (dto.grossIncome === undefined || dto.grossIncome === null || isNaN(dto.grossIncome)) {
-      throw new ValidationError('Tổng thu nhập chịu thuế (grossIncome) là bắt buộc và phải là số hợp lệ.');
+  private async loadActiveTaxConfig(client?: PoolClient): Promise<DynamicTaxConfig | undefined> {
+    let dbClient = client;
+    let shouldRelease = false;
+    try {
+      if (!dbClient || typeof dbClient.query !== 'function') {
+        try {
+          dbClient = await pool.connect();
+          shouldRelease = true;
+        } catch {
+          dbClient = {
+            query: async () => ({ rows: [] }),
+            release: () => {},
+          } as unknown as PoolClient;
+        }
+      }
+
+      const publicSettings = await settingService.getPublicSettings(dbClient);
+      const socialRate = publicSettings.insuranceRates?.social ?? 8.0;
+      const healthRate = publicSettings.insuranceRates?.health ?? 1.5;
+      const unempRate = publicSettings.insuranceRates?.unemployment ?? 1.0;
+      const totalInsuranceRate = socialRate + healthRate + unempRate;
+
+      return {
+        personalMonthly: publicSettings.personalDeductionMonthly,
+        dependentMonthly: publicSettings.dependentDeductionMonthly,
+        maxPensionYearly: publicSettings.maxVoluntaryPensionYearly,
+        exemptionThreshold: publicSettings.exemptionThreshold,
+        baseSalary: publicSettings.baseSalary,
+        maxInsuranceBaseMultiplier: publicSettings.maxInsuranceBaseMultiplier,
+        totalInsuranceRate,
+        withholdingThreshold: publicSettings.withholdingThreshold,
+        withholdingFlatRate: publicSettings.withholdingFlatRate,
+        taxBrackets: publicSettings.progressiveTaxBrackets,
+      };
+    } catch (err: unknown) {
+      console.warn('[AuditService] Không thể nạp active settings từ settingService, sử dụng fallback constants:', err);
+      return undefined;
+    } finally {
+      if (shouldRelease && dbClient && typeof dbClient.release === 'function') {
+        dbClient.release();
+      }
+    }
+  }
+
+  /**
+   * Tính thử nhanh số thuế TNCN và bảng kê 7 bậc (không lưu database)
+   * Hỗ trợ nạp dữ liệu gốc từ profileId (nếu có client) và cộng dồn các tham số mô phỏng động
+   */
+  public async calculateQuickTax(
+    dto: QuickCalculationRequestDto,
+    client?: PoolClient
+  ): Promise<TaxCalculationBreakdown> {
+    let grossIncome = dto.grossIncome;
+    let taxWithheld = dto.taxWithheld || 0;
+    let insuranceAmount = dto.insuranceAmount || 0;
+    let charityAmount = dto.charityAmount || 0;
+    let voluntaryPension = dto.voluntaryPensionDeduction || 0;
+    let depMonths = dto.dependentMonthsTotal !== undefined 
+      ? dto.dependentMonthsTotal 
+      : ((dto.dependentsCount || 0) * 12);
+
+    // 1. Nếu có profileId và client, truy xuất dữ liệu gốc của hồ sơ từ Database
+    if (dto.profileId && client) {
+      try {
+        const profileData = await auditRepository.getTaxProfileFullData(client, dto.profileId);
+        if (profileData && profileData.profile) {
+          const { profile, incomeSources, dependents } = profileData;
+          let dbGross = 0;
+          let dbTaxWithheld = 0;
+          let dbInsurance = 0;
+
+          if (incomeSources.length > 0) {
+            for (const source of incomeSources) {
+              dbGross += Number(source.total_taxable_income || source.total_income_gross || 0);
+              dbTaxWithheld += Number(source.tax_withheld || 0);
+              dbInsurance += Number(source.insurance_deduction || 0);
+            }
+          } else {
+            dbGross = Number(profile.total_taxable_income || 0);
+            dbTaxWithheld = Number(profile.tax_withheld_total || 0);
+            dbInsurance = Number(profile.insurance_deduction_amount || 0);
+          }
+
+          const dbDepMonths = dependents.reduce(
+            (sum, dep) => sum + Number(dep.months_applied || 0),
+            0
+          );
+
+          if (grossIncome === undefined || grossIncome === null) {
+            grossIncome = dbGross;
+          }
+          if (dto.taxWithheld === undefined || dto.taxWithheld === null) {
+            taxWithheld = dbTaxWithheld;
+          }
+          if (dto.insuranceAmount === undefined || dto.insuranceAmount === null) {
+            insuranceAmount = dbInsurance;
+          }
+          if (dto.charityAmount === undefined || dto.charityAmount === null) {
+            charityAmount = Number(profile.charity_deduction_amount || 0);
+          }
+          if (dto.voluntaryPensionDeduction === undefined || dto.voluntaryPensionDeduction === null) {
+            voluntaryPension = Number(profile.voluntary_pension_deduction || 0);
+          }
+          if (dto.dependentMonthsTotal === undefined && dto.dependentsCount === undefined) {
+            depMonths = dbDepMonths;
+          }
+        }
+      } catch (err) {
+        console.warn('[calculateQuickTax] Không thể nạp hồ sơ từ DB, chuyển sang fallback dữ liệu DTO:', err);
+      }
     }
 
-    if (dto.grossIncome < 0) {
+    if (grossIncome === undefined || grossIncome === null || isNaN(grossIncome)) {
+      throw new ValidationError('Tổng thu nhập chịu thuế (grossIncome) là bắt buộc hoặc cần cung cấp profileId hợp lệ.');
+    }
+
+    if (grossIncome < 0) {
       throw new ValidationError('Tổng thu nhập chịu thuế không được là số âm.');
     }
 
@@ -39,18 +155,23 @@ export class AuditService {
       throw new ValidationError('Số tháng trong năm tính thuế phải từ 1 đến 12 tháng.');
     }
 
-    let depMonths = dto.dependentMonthsTotal;
-    if (depMonths === undefined && dto.dependentsCount !== undefined) {
-      depMonths = dto.dependentsCount * 12;
-    }
+    const extraDependents = Math.max(0, Number(dto.additionalDependents || 0));
+    depMonths += extraDependents * 12;
+
+    const extraPension = Math.max(0, Number(dto.additionalPension || 0));
+    voluntaryPension += extraPension;
+
+    const config = await this.loadActiveTaxConfig(client);
 
     return TaxCalculatorEngine.calculate({
-      grossIncome: dto.grossIncome,
+      grossIncome,
       personalDeductionMonths: monthsInYear,
       dependentsTotalMonths: Math.max(0, depMonths || 0),
-      insuranceDeduction: Math.max(0, dto.insuranceAmount || 0),
-      charityDeduction: Math.max(0, dto.charityAmount || 0),
-      taxDeducted: Math.max(0, dto.taxWithheld || 0),
+      insuranceDeduction: Math.max(0, insuranceAmount),
+      charityDeduction: Math.max(0, charityAmount),
+      voluntaryPensionDeduction: Math.max(0, voluntaryPension),
+      taxDeducted: Math.max(0, taxWithheld),
+      config,
     });
   }
 
@@ -79,10 +200,18 @@ export class AuditService {
 
     const { profile, incomeSources, documents, dependents } = profileData;
 
+    // 2.1. Bảo vệ tính bất biến của Hồ sơ đã chốt/nộp chính thức (Immutable Historical Records)
+    const IMMUTABLE_FILING_STATUSES = ['submitted', 'accepted', 'refund_processed'];
+    if (IMMUTABLE_FILING_STATUSES.includes(profile.filing_status)) {
+      throw new ValidationError(
+        `Hồ sơ quyết toán thuế năm ${profile.tax_year} đã nộp hoặc tiếp nhận chính thức (trạng thái: '${profile.filing_status}'). Toàn bộ số liệu và báo cáo thẩm tra đã được khóa bất biến (Immutable Record) theo quy định của Luật Quản lý Thuế, không thể tính toán lại.`
+      );
+    }
+
     // 3. Tổng hợp số liệu đầu vào từ các nguồn thu nhập, người phụ thuộc và chứng từ
     let totalGrossIncome = 0;
     let totalTaxDeducted = 0;
-    let totalInsurance = Number(profile.insurance_deduction_amount || 0);
+    let totalInsurance = 0;
 
     if (incomeSources.length > 0) {
       for (const source of incomeSources) {
@@ -94,6 +223,7 @@ export class AuditService {
       // Nếu chưa kê khai income_sources riêng, lấy từ thông tin tổng hợp trong tax_profiles
       totalGrossIncome = Number(profile.total_taxable_income || 0);
       totalTaxDeducted = Number(profile.tax_withheld_total || 0);
+      totalInsurance = Number(profile.insurance_deduction_amount || 0);
     }
 
     // Tính tổng số tháng giảm trừ người phụ thuộc
@@ -105,15 +235,17 @@ export class AuditService {
     const charityDeduction = Number(profile.charity_deduction_amount || 0);
     const voluntaryPensionDeduction = Number(profile.voluntary_pension_deduction || 0);
 
-    // 4. Kích hoạt Động cơ tính thuế lũy tiến từng phần (Tax Calculator Engine)
+    const config = await this.loadActiveTaxConfig(client);
+
     const calculation = TaxCalculatorEngine.calculate({
       grossIncome: totalGrossIncome,
-      personalDeductionMonths: 12, // Mặc định 12 tháng đối với cá nhân cư trú
+      personalDeductionMonths: 12,
       dependentsTotalMonths,
       insuranceDeduction: totalInsurance,
       charityDeduction,
       voluntaryPensionDeduction,
       taxDeducted: totalTaxDeducted,
+      config,
     });
 
     // 5. Chuẩn bị Ngữ cảnh Thẩm tra (AuditContext)
@@ -158,6 +290,15 @@ export class AuditService {
         proofDocumentId: d.proof_document_id || null,
       })),
       calculation,
+      systemConfig: {
+        withholdingThreshold: config?.withholdingThreshold ?? 2000000,
+        withholdingFlatRate: config?.withholdingFlatRate ?? 10.0,
+        baseSalary: config?.baseSalary ?? 2340000,
+        maxInsuranceBaseMultiplier: config?.maxInsuranceBaseMultiplier ?? 20,
+        socialInsuranceRate: 8.0,
+        healthInsuranceRate: 1.5,
+        unemploymentInsuranceRate: 1.0,
+      },
     };
 
     // 6. Thực thi Bộ máy Thẩm tra 15 Quy tắc (Rule Engine R01 - R15)
@@ -176,7 +317,20 @@ export class AuditService {
         rulesPassedCount: counts.passed,
         rulesWarningCount: counts.warning,
         rulesFailedCount: counts.failed,
-        calculation,
+        calculation: {
+          ...calculation,
+          legalConfigSnapshot: config || {
+            personalMonthly: 11000000,
+            dependentMonthly: 4400000,
+            maxPensionYearly: 12000000,
+            exemptionThreshold: 50000,
+            baseSalary: 2340000,
+            maxInsuranceBaseMultiplier: 20,
+            totalInsuranceRate: 10.5,
+            withholdingThreshold: 2000000,
+            snapshotTimestamp: new Date().toISOString(),
+          },
+        } as any,
       });
 
       await auditRepository.createAuditFindings(
@@ -192,6 +346,48 @@ export class AuditService {
         profileId,
         calculation,
         overallStatus
+      );
+
+      // 8. Ghi nhận vết kiểm toán vào audit_logs (Tuân thủ Data Minimization theo NĐ 13/2023)
+      const flaggedFindings = findings.filter(
+        (f) => f.status === 'FAILED' || f.status === 'WARNING'
+      );
+      const flaggedRuleCodes = flaggedFindings.map((f) => f.ruleCode);
+      const triggeredRules = flaggedRuleCodes.length > 0
+        ? flaggedRuleCodes
+        : findings.map((f) => f.ruleCode).slice(0, 5);
+
+      const violationDetailsPayload = {
+        auditRunId,
+        overallStatus,
+        rulesScanned: counts.total,
+        rulesFailed: counts.failed,
+        rulesWarning: counts.warning,
+        taxBalance: calculation.taxBalance,
+        findings: (flaggedFindings.length > 0 ? flaggedFindings : findings).map((f) => ({
+          rule: f.ruleCode,
+          ruleName: f.ruleTitle,
+          message: f.message,
+          severity: f.severity,
+          status: f.status,
+        })),
+      };
+
+      await adminRepository.createAuditLog(
+        {
+          id: auditRunId,
+          profileId,
+          userId: profile.user_id,
+          operator: 'RuleEngine_Audit_Worker',
+          purpose: 'Thẩm tra tự động điều kiện quyết toán TNCN (Điều 9 NĐ 13/2023)',
+          actionType: 'RULE_EVALUATION',
+          maskedCccd: maskCccd(profile.user_cccd || '079000000000'),
+          maskedMst: maskMst(profile.user_mst || incomeSources[0]?.payer_mst || '8000000000'),
+          triggeredRules,
+          violationDetails: violationDetailsPayload,
+          minimizationStatus: 'Tuân thủ 100%',
+        },
+        client
       );
 
       await client.query('RELEASE SAVEPOINT audit_run_sp;');

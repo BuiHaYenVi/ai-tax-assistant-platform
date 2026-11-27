@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { X, Sparkles } from 'lucide-react';
+import { adminApi } from '../../services/admin.api';
 import type { Dependent } from '../../data/mockWizardStep1';
 
 interface DependentModalProps {
@@ -41,6 +42,24 @@ export const DependentModal: React.FC<DependentModalProps> = ({
   const [endMonth, setEndMonth] = useState('2025-12');
   const [monthsApplied, setMonthsApplied] = useState(12);
   const [commitmentChecked, setCommitmentChecked] = useState(true);
+  const [dependentMonthlyRate, setDependentMonthlyRate] = useState<number>(4400000);
+
+  useEffect(() => {
+    let isMounted = true;
+    adminApi.getPublicSettings()
+      .then((res) => {
+        if (isMounted && res.success && res.data?.dependentDeductionMonthly) {
+          setDependentMonthlyRate(Number(res.data.dependentDeductionMonthly));
+        }
+      })
+      .catch((err) => {
+        console.warn('[DependentModal] Không thể tải cấu hình mức giảm trừ người phụ thuộc:', err);
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (initialData) {
@@ -86,7 +105,7 @@ export const DependentModal: React.FC<DependentModalProps> = ({
       : `079225${Math.floor(100000 + Math.random() * 900000)}`;
 
     const relationType = mapRelationToType(relation);
-    const totalDeduction = monthsApplied * 4400000;
+    const totalDeduction = monthsApplied * dependentMonthlyRate;
 
     onSave({
       id: initialData?.id || `dep-${Date.now()}`,
@@ -102,7 +121,7 @@ export const DependentModal: React.FC<DependentModalProps> = ({
       startMonth,
       endMonth,
       monthsApplied,
-      monthlyDeduction: 4400000,
+      monthlyDeduction: dependentMonthlyRate,
       totalDeduction,
       commitmentChecked
     });
@@ -236,9 +255,14 @@ export const DependentModal: React.FC<DependentModalProps> = ({
 
           {/* Mức giảm trừ tự tính */}
           <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex items-center justify-between">
-            <span className="text-slate-600 font-medium">Mức giảm trừ gia cảnh tính toán:</span>
+            <div>
+              <span className="text-slate-600 font-medium block">Mức giảm trừ gia cảnh tính toán:</span>
+              <span className="text-[10px] text-emerald-700 font-mono">
+                ({new Intl.NumberFormat('vi-VN').format(dependentMonthlyRate)} đ/tháng × {monthsApplied} tháng)
+              </span>
+            </div>
             <span className="text-base font-extrabold text-[#046a4e]">
-              {new Intl.NumberFormat('vi-VN').format(monthsApplied * 4400000)} VNĐ
+              {new Intl.NumberFormat('vi-VN').format(monthsApplied * dependentMonthlyRate)} VNĐ
             </span>
           </div>
 

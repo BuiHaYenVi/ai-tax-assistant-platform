@@ -3,7 +3,7 @@
 // Hệ thống: ThuTra TNCN - Đồng bộ CSDL PostgreSQL & Trực tiếp Gemini AI
 // ==============================================================================
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { ChatArea, type ChatAreaMessage } from './ChatArea';
 import { SyncedProfileSidebar } from './SyncedProfileSidebar';
 import { LegalReferenceCard } from './LegalReferenceCard';
@@ -24,13 +24,22 @@ export const TaxChatPage: React.FC<TaxChatPageProps> = ({
   const { isAuthenticated } = useAuth();
   const [messages, setMessages] = useState<ChatAreaMessage[]>([]);
   const [isAiTyping, setIsAiTyping] = useState<boolean>(false);
+  const [isStreaming, setIsStreaming] = useState<boolean>(false);
   const [isLoadingHistory, setIsLoadingHistory] = useState<boolean>(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   // Modals state
   const [isExportPdfOpen, setIsExportPdfOpen] = useState(false);
   const [isLegalLibraryOpen, setIsLegalLibraryOpen] = useState(false);
   const [selectedLegalDoc, setSelectedLegalDoc] = useState<LegalDocument | null>(null);
   const [isAttachDocOpen, setIsAttachDocOpen] = useState(false);
+
+  // Dọn dẹp stream khi component unmount
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
 
   // 1. Tự động đồng bộ lịch sử phiên hội thoại từ CSDL PostgreSQL khi mở trang
   useEffect(() => {
@@ -64,10 +73,28 @@ export const TaxChatPage: React.FC<TaxChatPageProps> = ({
     };
   }, [isAuthenticated]);
 
-  // 2. Gửi tin nhắn thực tế đến Backend & Gemini Flash
+  // Dừng luồng Stream khi người dùng bấm nút Dừng
+  const handleStopStream = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setIsStreaming(false);
+    setIsAiTyping(false);
+  };
+
+  // 2. Gửi tin nhắn thực tế qua Streaming SSE (POST /api/chat/stream)
   const handleSendMessage = async (text: string) => {
     const cleanText = text.trim();
-    if (!cleanText || isAiTyping) return;
+    if (!cleanText) return;
+
+    // Tự động hủy luồng cũ trước khi mở luồng mới để không chồng chéo trạng thái
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
     const userMsg: ChatAreaMessage = {
       id: `user-${Date.now()}`,
@@ -79,42 +106,125 @@ export const TaxChatPage: React.FC<TaxChatPageProps> = ({
     const updated = [...messages, userMsg];
     setMessages(updated);
     setIsAiTyping(true);
+    setIsStreaming(true);
+
+    const botMsgId = `bot-${Date.now()}`;
+    let streamedText = '';
+
+    const chatHistory: ChatHistoryItem[] = updated
+      .slice(0, -1)
+      .slice(-10)
+      .map((m) => ({
+        role: m.sender === 'user' ? ('user' as const) : ('model' as const),
+        parts: [{ text: m.text || '' }],
+      }));
 
     try {
-      const chatHistory: ChatHistoryItem[] = updated
-        .slice(0, -1)
-        .slice(-10)
-        .map((m) => ({
-          role: m.sender === 'user' ? ('user' as const) : ('model' as const),
-          parts: [{ text: m.text || '' }],
-        }));
-
-      const res = await chatApi.ask({
+      await chatApi.askStream({
         message: cleanText,
         history: chatHistory,
-      });
+        signal: controller.signal,
+        onChunk: (chunk) => {
+          streamedText += chunk;
+          setIsAiTyping(false);
 
-      if (res.success && res.data?.reply) {
-        const botReply: ChatAreaMessage = {
-          id: `bot-${Date.now()}`,
+          setMessages((prev) => {
+            const index = prev.findIndex((m) => m.id === botMsgId);
+            if (index === -1) {
+              return [
+                ...prev,
+                {
+                  id: botMsgId,
+                  sender: 'bot',
+                  text: streamedText,
+                  timestamp: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
+                },
+              ];
+            }
+            const updatedList = [...prev];
+            updatedList[index] = { ...updatedList[index], text: streamedText };
+            return updatedList;
+          });
+        },
+        onDone: (data) => {
+          setIsAiTyping(false);
+          setIsStreaming(false);
+          const finalText = data.reply || streamedText;
+          const finalRefs = data.legalReferences || [];
+          setMessages((prev) => {
+            const index = prev.findIndex((m) => m.id === botMsgId);
+            if (index === -1) {
+              return [
+                ...prev,
+                {
+                  id: botMsgId,
+                  sender: 'bot',
+                  text: finalText,
+                  legalReferences: finalRefs,
+                  timestamp: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
+                },
+              ];
+            }
+            const updatedList = [...prev];
+            updatedList[index] = {
+              ...updatedList[index],
+              text: finalText,
+              legalReferences: finalRefs,
+            };
+            return updatedList;
+          });
+        },
+      });
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        return;
+      }
+
+      console.warn('[TaxChatPage] Stream SSE lỗi, chuyển sang fallback ask:', err);
+      try {
+        const res = await chatApi.ask({
+          message: cleanText,
+          history: chatHistory,
+        });
+
+        if (res.success && res.data?.reply) {
+          const botReply: ChatAreaMessage = {
+            id: botMsgId,
+            sender: 'bot',
+            text: res.data.reply,
+            legalReferences: res.data.legalReferences || [],
+            timestamp: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
+          };
+          setMessages((prev) => {
+            const index = prev.findIndex((m) => m.id === botMsgId);
+            if (index === -1) {
+              return [...prev, botReply];
+            }
+            const updatedList = [...prev];
+            updatedList[index] = botReply;
+            return updatedList;
+          });
+          return;
+        }
+      } catch (fallbackErr) {
+        console.error('[TaxChatPage] Fallback ask lỗi:', fallbackErr);
+      }
+
+      if (!streamedText) {
+        const fallbackError: ChatAreaMessage = {
+          id: `bot-err-${Date.now()}`,
           sender: 'bot',
-          text: res.data.reply,
-          legalReferences: res.data.legalReferences || [],
+          text: 'Rất tiếc, đã có sự cố kết nối tới Trợ lý AI. Bạn vui lòng kiểm tra lại đường truyền mạng hoặc thử lại sau giây lát nhé.',
           timestamp: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
         };
-        setMessages((prev) => [...prev, botReply]);
+        setMessages((prev) => [...prev, fallbackError]);
       }
-    } catch (err) {
-      console.error('[TaxChatPage] Lỗi gửi câu hỏi:', err);
-      const fallbackError: ChatAreaMessage = {
-        id: `bot-err-${Date.now()}`,
-        sender: 'bot',
-        text: 'Rất tiếc, đã có sự cố kết nối tới Trợ lý AI. Bạn vui lòng kiểm tra lại đường truyền mạng hoặc thử lại sau giây lát nhé.',
-        timestamp: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-      };
-      setMessages((prev) => [...prev, fallbackError]);
     } finally {
-      setIsAiTyping(false);
+      if (abortControllerRef.current === controller) {
+        setIsAiTyping(false);
+        setIsStreaming(false);
+        abortControllerRef.current = null;
+      }
     }
   };
 
@@ -125,6 +235,7 @@ export const TaxChatPage: React.FC<TaxChatPageProps> = ({
 
   // 4. Làm mới phiên hội thoại (gọi API tạo conversation mới trên PostgreSQL)
   const handleResetChat = async () => {
+    handleStopStream();
     try {
       if (isAuthenticated) {
         await chatApi.reset();
@@ -158,6 +269,8 @@ export const TaxChatPage: React.FC<TaxChatPageProps> = ({
                   alert('Chức năng nhận diện giọng nói đang được hoàn thiện trong phiên bản tới.')
                 }
                 isAiTyping={isAiTyping}
+                isStreaming={isStreaming}
+                onStopStream={handleStopStream}
                 isLoadingHistory={isLoadingHistory}
               />
             </div>

@@ -1,13 +1,14 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   Calculator, 
   CheckCircle2, 
   ShieldCheck, 
-  Check,
-  AlertTriangle,
-  Info
+  Check, 
+  AlertTriangle, 
+  Info 
 } from 'lucide-react';
 import { useTaxFiling } from '../../contexts/TaxFilingContext';
+import { adminApi } from '../../services/admin.api';
 
 interface RealtimeTaxSidebarProps {
   onViewTaxFormula?: () => void;
@@ -17,6 +18,27 @@ export const RealtimeTaxSidebar: React.FC<RealtimeTaxSidebarProps> = ({
   onViewTaxFormula
 }) => {
   const { activeProfile, incomeSources, dependents } = useTaxFiling();
+  const [taxConfig, setTaxConfig] = useState({
+    personalMonthly: 11000000,
+    personalYearly: 132000000,
+    dependentYearly: 52800000,
+  });
+
+  useEffect(() => {
+    let isMounted = true;
+    adminApi.getPublicSettings()
+      .then((res) => {
+        if (isMounted && res.success && res.data) {
+          setTaxConfig({
+            personalMonthly: Number(res.data.personalDeductionMonthly) || 11000000,
+            personalYearly: Number(res.data.personalDeductionYearly) || 132000000,
+            dependentYearly: Number(res.data.dependentDeductionYearly) || 52800000,
+          });
+        }
+      })
+      .catch(() => {});
+    return () => { isMounted = false; };
+  }, []);
 
   const formatCurrency = (val: number | string | undefined | null) => {
     const num = Math.round(Number(val) || 0);
@@ -33,14 +55,11 @@ export const RealtimeTaxSidebar: React.FC<RealtimeTaxSidebarProps> = ({
     ? incomeSources.reduce((sum, s) => sum + (Number(s.taxWithheld) || 0), 0)
     : (activeProfile?.financialSummary?.taxWithheldTotal || 0);
 
-  // 3. Giảm trừ bản thân (132 triệu/năm - 11tr x 12 tháng)
-  const personalDeduction = totalIncomeToDate > 0
-    ? (activeProfile?.financialSummary?.personalDeductionAmount || 132000000)
-    : 0;
+  // 3. Giảm trừ bản thân (12 tháng) nạp động theo cấu hình hệ thống
+  const personalDeduction = totalIncomeToDate > 0 ? taxConfig.personalYearly : 0;
 
-  // 4. Giảm trừ người phụ thuộc (4.4tr/tháng/người = 52.8tr/năm/người)
-  const dependentsDeduction = activeProfile?.financialSummary?.dependentDeductionAmount 
-    ?? (dependents.length * 52800000);
+  // 4. Giảm trừ người phụ thuộc nạp động theo cấu hình hệ thống
+  const dependentsDeduction = dependents.length * taxConfig.dependentYearly;
 
   // 5. Bảo hiểm bắt buộc trừ lương
   const insuranceDeduction = incomeSources.length > 0
@@ -63,7 +82,7 @@ export const RealtimeTaxSidebar: React.FC<RealtimeTaxSidebarProps> = ({
     return assessable * 0.35 - 118200000;
   };
 
-  const taxPayable = activeProfile?.financialSummary?.taxPayable ?? calculateProgressiveTax(assessableIncome);
+  const taxPayable = calculateProgressiveTax(assessableIncome);
 
   // Chênh lệch: Số tạm nộp - Số thực tế phải nộp
   const taxBalance = totalTaxWithheldToDate - taxPayable;
@@ -154,7 +173,7 @@ export const RealtimeTaxSidebar: React.FC<RealtimeTaxSidebarProps> = ({
           </div>
 
           <div className="flex items-center justify-between text-slate-600">
-            <span>Giảm trừ bản thân (11tr x 12th):</span>
+            <span>Giảm trừ bản thân ({taxConfig.personalMonthly >= 1000000 && taxConfig.personalMonthly % 1000000 === 0 ? `${taxConfig.personalMonthly / 1000000}tr` : formatCurrency(taxConfig.personalMonthly)} × 12th):</span>
             <span className="font-bold text-slate-700 font-mono">
               - {formatCurrency(personalDeduction)} VNĐ
             </span>

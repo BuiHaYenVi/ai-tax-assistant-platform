@@ -9,20 +9,27 @@ import type {
   TaxDocumentDto,
   DocumentListResponseDto,
   ConfirmDocumentDto,
+  SyncTaxpayerProfileDto,
   DocumentListQueryDto,
+  UserProfileDto,
 } from '../types/business.types';
-import type { AxiosProgressEvent } from 'axios';
+import type { AxiosProgressEvent, AxiosRequestConfig } from 'axios';
 
 export const documentApi = {
   /**
    * Tải lên tệp chứng từ thuế (PDF, JPG, PNG) và kích hoạt bóc tách OCR AI
+   * Timeout mặc định 90 giây cho phân hệ xử lý ảnh & bóc tách AI Vision
    * POST /documents/upload
    */
   async uploadDocument(
     formData: FormData,
-    onUploadProgress?: (progressEvent: AxiosProgressEvent) => void
+    onUploadProgress?: (progressEvent: AxiosProgressEvent) => void,
+    config?: AxiosRequestConfig
   ): Promise<ApiResponse<TaxDocumentDto>> {
-    return apiClient.upload<TaxDocumentDto>('/documents/upload', formData, onUploadProgress);
+    return apiClient.upload<TaxDocumentDto>('/documents/upload', formData, onUploadProgress, {
+      timeout: 90000,
+      ...config,
+    });
   },
 
   /**
@@ -50,6 +57,20 @@ export const documentApi = {
    */
   async confirmDocument(id: string, payload: ConfirmDocumentDto): Promise<ApiResponse<TaxDocumentDto>> {
     return apiClient.put<TaxDocumentDto>(`/documents/${id}/confirm`, payload);
+  },
+
+  /**
+   * Đồng bộ có chọn lọc các trường thông tin cá nhân từ chứng từ vào hồ sơ User
+   * POST /documents/:id/sync-taxpayer
+   */
+  async syncTaxpayerProfile(
+    id: string,
+    payload: SyncTaxpayerProfileDto
+  ): Promise<ApiResponse<{ updatedFields: string[]; userProfile: UserProfileDto }>> {
+    return apiClient.post<{ updatedFields: string[]; userProfile: UserProfileDto }>(
+      `/documents/${id}/sync-taxpayer`,
+      payload
+    );
   },
 
   /**

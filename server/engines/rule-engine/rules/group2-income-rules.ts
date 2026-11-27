@@ -124,13 +124,23 @@ export class RuleR07AbnormalTaxRate implements BaseRule {
   public readonly category = 'INCOME_WITHHOLDING';
 
   public async execute(context: AuditContext): Promise<RuleExecutionResult> {
+    const missingWithholdingSources: Array<{ name: string; gross: number; deducted: number }> = [];
     const abnormalSources: Array<{ name: string; rate: number; gross: number; deducted: number }> = [];
+
+    const threshold = context.systemConfig?.withholdingThreshold ?? 2000000;
 
     for (const src of context.incomeSources) {
       const gross = Number(src.totalIncomeGross || 0);
       const deducted = Number(src.taxWithheld || 0);
 
-      if (gross >= 2000000 && deducted > 0) {
+      // Khoản thu nhập từ ngưỡng quy định trở lên nhưng chưa bị khấu trừ thuế 10% tại nguồn
+      if (gross >= threshold && deducted === 0) {
+        missingWithholdingSources.push({
+          name: src.payerName,
+          gross,
+          deducted,
+        });
+      } else if (gross >= threshold && deducted > 0) {
         const actualRate = (deducted / gross) * 100;
         // Tỷ lệ khấu trừ vãng lai thông thường là 10% hoặc 20% (người không cư trú)
         // Nếu tỷ lệ bất thường (> 35% hoặc nằm ngoài biên độ thông thường)
@@ -143,6 +153,18 @@ export class RuleR07AbnormalTaxRate implements BaseRule {
           });
         }
       }
+    }
+
+    if (missingWithholdingSources.length > 0) {
+      return {
+        ruleCode: this.code,
+        ruleName: this.name,
+        severity: this.defaultSeverity,
+        status: AuditStatus.WARNING,
+        message: `Phát hiện ${missingWithholdingSources.length} khoản thu nhập từ ${threshold.toLocaleString('vi-VN')} VNĐ trở lên nhưng chưa được tổ chức chi trả khấu trừ thuế TNCN 10% tại nguồn theo Thông tư 111/2013/TT-BTC.`,
+        details: { missingWithholdingSources, threshold },
+        suggestedFix: 'Liên hệ đơn vị chi trả để kiểm tra việc khấu trừ thuế 10% hoặc bổ sung chứng từ khấu trừ thuế TNCN trước khi quyết toán.',
+      };
     }
 
     if (abnormalSources.length > 0) {

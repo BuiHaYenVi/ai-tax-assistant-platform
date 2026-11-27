@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { 
   History, 
   ArrowRight, 
@@ -16,10 +16,16 @@ import {
   Calendar,
   CreditCard,
   Eye,
-  X
+  X,
+  BookOpen,
+  Info
 } from 'lucide-react';
 import type { ScreenType } from '../App';
 import { useAuth } from '../contexts/AuthContext';
+import { useTaxFiling } from '../contexts/TaxFilingContext';
+import { cleanPayerName, build02QttXml, downloadXmlFile, get02QttXmlFileName } from '../utils/xmlExporter';
+import { printSettlementReport, downloadSettlementPdfFile, getSettlementPdfFileName } from '../utils/pdfReportExporter';
+import type { TaxSettlementExportData } from '../types/export.types';
 
 interface SettlementHistoryPageProps {
   onNavigate?: (screen: ScreenType) => void;
@@ -31,7 +37,7 @@ export interface SettlementRecord {
   id: string;
   year: number;
   title: string;
-  status: 'draft' | 'completed_refunded' | 'authorized_company';
+  status: 'draft' | 'submitted' | 'completed_refunded' | 'authorized_company';
   statusBadge: string;
   badgeBg: string;
   badgeText: string;
@@ -45,11 +51,14 @@ export interface SettlementRecord {
   totalTaxableIncome: number;
   taxWithheld: number;
   actualTaxDue: number;
-  refundAmount: number; // positive = refund
+  refundAmount: number;
+  payableAmount?: number;
   bankAccount?: string;
   xmlFileName?: string;
   receiptFileName?: string;
   summaryNote: string;
+  isRealProfile: boolean;
+  isReference?: boolean;
   stepsTimeline: {
     name: string;
     date: string;
@@ -57,35 +66,9 @@ export interface SettlementRecord {
   }[];
 }
 
-const mockSettlementRecords: SettlementRecord[] = [
+const samplePriorYearRecords: SettlementRecord[] = [
   {
-    id: 'SETTLE-2024',
-    year: 2024,
-    title: 'Hồ sơ Quyết toán Thuế TNCN Kỳ tính thuế 2024',
-    status: 'draft',
-    statusBadge: 'Đang soạn thảo • Chưa nộp',
-    badgeBg: 'bg-amber-50',
-    badgeText: 'text-amber-800',
-    badgeBorder: 'border-amber-200/90',
-    declarationCode: '02/QTT-TNCN-2024-DRAFT',
-    taxOffice: 'Chi cục Thuế Quận Bình Thạnh, TP.HCM',
-    companyName: 'Công ty Cổ phần Công nghệ FPT (Toàn thời gian) & Shopee VN',
-    submissionDate: 'Dự kiến nộp trước 02/05/2025',
-    totalTaxableIncome: 584200000,
-    taxWithheld: 76850000,
-    actualTaxDue: 58400000,
-    refundAmount: 18450000,
-    xmlFileName: 'to-khai-02-QTT-TNCN-2024-DRAFT.xml',
-    summaryNote: 'Hệ thống đã tự động gộp 2 nguồn thu nhập (HĐLĐ FPT và Hợp đồng Shopee), áp dụng giảm trừ gia cảnh bản thân và 1 người phụ thuộc (Mẹ ruột).',
-    stepsTimeline: [
-      { name: 'Khai báo người phụ thuộc (Mẹ ruột)', date: '10/01/2025', done: true },
-      { name: 'Đối soát 2 chứng từ khấu trừ thuế', date: '15/01/2025', done: true },
-      { name: 'Chạy Rule Engine kiểm tra sai sót', date: 'Đang thực hiện', done: false },
-      { name: 'Nộp tờ khai XML lên Thuế điện tử', date: 'Chờ hoàn tất', done: false }
-    ]
-  },
-  {
-    id: 'SETTLE-2023',
+    id: 'SETTLE-2023-REF',
     year: 2023,
     title: 'Hồ sơ Quyết toán Thuế TNCN Kỳ tính thuế 2023',
     status: 'completed_refunded',
@@ -94,7 +77,7 @@ const mockSettlementRecords: SettlementRecord[] = [
     badgeText: 'text-[#046a4e]',
     badgeBorder: 'border-emerald-200/90',
     declarationCode: 'TT-2023-8492019381-QTT',
-    taxOffice: 'Chi cục Thuế Quận Bình Thạnh, TP.HCM',
+    taxOffice: 'Cục Thuế TP Hồ Chí Minh',
     companyName: 'Công ty Cổ phần Công nghệ FPT & Tổ hợp Giáo dục Topica',
     submissionDate: '18/04/2024 14:28:10',
     disbursementDate: '05/05/2024 09:15:00',
@@ -102,10 +85,12 @@ const mockSettlementRecords: SettlementRecord[] = [
     taxWithheld: 62400000,
     actualTaxDue: 56200000,
     refundAmount: 6200000,
-    bankAccount: 'Vietcombank - CN Tân Định - STK: ****8899',
-    xmlFileName: 'to-khai-02-QTT-TNCN-2023-CHINH-THUC.xml',
+    bankAccount: 'Vietcombank - STK: ****8899',
+    xmlFileName: 'ToKhai_02_QTT_TNCN_2023.xml',
     receiptFileName: 'Bien-lai-xac-nhan-hoan-thue-2023.pdf',
-    summaryNote: 'Cục Thuế TP.HCM đã ban hành Quyết định hoàn thuế số 49201/QĐ-CT ngày 28/04/2024. Kho bạc Nhà nước đã ủy nhiệm chi số tiền 6.200.000 VNĐ về tài khoản ngân hàng.',
+    summaryNote: 'Cục Thuế đã ban hành Quyết định hoàn thuế số 49201/QĐ-CT. Kho bạc Nhà nước đã hoàn tất chi trả 6.200.000 VNĐ.',
+    isRealProfile: false,
+    isReference: true,
     stepsTimeline: [
       { name: 'Nộp tờ khai 02/QTT điện tử', date: '18/04/2024', done: true },
       { name: 'CQT tiếp nhận và thông báo hợp lệ', date: '19/04/2024', done: true },
@@ -114,7 +99,7 @@ const mockSettlementRecords: SettlementRecord[] = [
     ]
   },
   {
-    id: 'SETTLE-2022',
+    id: 'SETTLE-2022-REF',
     year: 2022,
     title: 'Hồ sơ Quyết toán Thuế TNCN Kỳ tính thuế 2022',
     status: 'authorized_company',
@@ -122,8 +107,8 @@ const mockSettlementRecords: SettlementRecord[] = [
     badgeBg: 'bg-blue-50',
     badgeText: 'text-blue-800',
     badgeBorder: 'border-blue-200/90',
-    declarationCode: 'UQ-08-2022-FPT-8492019381',
-    taxOffice: 'Chi cục Thuế Quận Cầu Giấy, TP. Hà Nội',
+    declarationCode: 'UQ-08-2022-8492019381',
+    taxOffice: 'Cục Thuế TP Hà Nội',
     companyName: 'Công ty Cổ phần Công nghệ FPT',
     companyMst: '0101248141',
     submissionDate: '28/03/2023 (Quyết toán qua doanh nghiệp chi trả)',
@@ -131,11 +116,13 @@ const mockSettlementRecords: SettlementRecord[] = [
     taxWithheld: 42500000,
     actualTaxDue: 42500000,
     refundAmount: 0,
-    summaryNote: 'Người nộp thuế đã ký Giấy ủy quyền quyết toán thuế TNCN mẫu 08/UQ-TNCN cho Công ty FPT do chỉ có 1 nguồn thu nhập duy nhất trong năm. FPT đã hoàn tất nghĩa vụ quyết toán thay.',
+    summaryNote: 'Người nộp thuế đã ký Giấy ủy quyền mẫu 08/UQ-TNCN cho tổ chức chi trả. Doanh nghiệp đã hoàn tất quyết toán thay.',
+    isRealProfile: false,
+    isReference: true,
     stepsTimeline: [
       { name: 'Ký giấy ủy quyền mẫu 08/UQ-TNCN', date: '15/03/2023', done: true },
       { name: 'Doanh nghiệp tổng hợp bảng kê 05-1/BK', date: '25/03/2023', done: true },
-      { name: 'CQT Cầu Giấy xác nhận quyết toán', date: '28/03/2023', done: true },
+      { name: 'CQT xác nhận quyết toán', date: '28/03/2023', done: true },
       { name: 'Không phát sinh thừa hoặc thiếu', date: 'Hoàn tất', done: true }
     ]
   }
@@ -147,65 +134,301 @@ export const SettlementHistoryPage: React.FC<SettlementHistoryPageProps> = ({
   onNavigateToWizard2
 }) => {
   const { user } = useAuth();
+  const { 
+    activeProfile, 
+    profilesList, 
+    incomeSources, 
+    dependents, 
+    documents, 
+    latestAuditResult 
+  } = useTaxFiling();
+
   const [filter, setFilter] = useState<'all' | 'draft' | 'refunded' | 'authorized'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedRecord, setSelectedRecord] = useState<SettlementRecord | null>(null);
+  const [showSampleReference, setShowSampleReference] = useState(false);
 
-  // Download simulation helpers
-  const handleDownloadXml = (record: SettlementRecord) => {
-    const xmlContent = `<?xml version="1.0" encoding="UTF-8"?>
-<HDon xmlns="http://kekhaithue.gdt.gov.vn/TNCN/2024">
-  <TTChung>
-    <PBan>2.1.0</PBan>
-    <THdon>Tờ khai quyết toán thuế thu nhập cá nhân 02/QTT-TNCN</THdon>
-    <KyKKhai>Năm ${record.year}</KyKKhai>
-    <MaHSo>${record.declarationCode}</MaHSo>
-    <MST>${user?.mst || '8492019381'}</MST>
-    <TenNNT>${user?.fullName || 'Người nộp thuế'}</TenNNT>
-    <CQTTiepNhan>${record.taxOffice}</CQTTiepNhan>
-  </TTChung>
-  <NDung>
-    <TongThuNhapChiuThue>${record.totalTaxableIncome}</TongThuNhapChiuThue>
-    <ThueDaKhauTru>${record.taxWithheld}</ThueDaKhauTru>
-    <ThuePhatSinhThucTe>${record.actualTaxDue}</ThuePhatSinhThucTe>
-    <SoThueDeNghiHoan>${record.refundAmount}</SoThueDeNghiHoan>
-  </NDung>
-</HDon>`;
+  // Xây dựng danh sách hồ sơ quyết toán THỰC TẾ của người dùng hiện tại (Không trộn lẫn hồ sơ mẫu)
+  const realSettlementRecords = useMemo<SettlementRecord[]>(() => {
+    const records: SettlementRecord[] = [];
+    const activeYear = activeProfile?.taxYear || new Date().getFullYear();
 
-    const blob = new Blob([xmlContent], { type: 'application/xml;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = record.xmlFileName || `to-khai-02-QTT-${record.year}.xml`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    // 1. Hồ sơ thực tế của kỳ quyết toán đang hoạt động
+    if (activeProfile) {
+      const calc = latestAuditResult?.calculation;
+      const fin = activeProfile.financialSummary;
 
-    alert(`Đã tải thành công tệp XML Tờ khai quyết toán năm ${record.year}: ${record.xmlFileName}`);
-  };
+      const totalTaxableIncome = calc ? calc.grossIncome : (fin?.totalTaxableIncome || 0);
+      const taxWithheld = calc ? calc.taxDeducted : (fin?.taxWithheldTotal || 0);
+      const actualTaxDue = calc ? calc.taxLiability : (fin?.taxPayable || 0);
+      const refundAmount = calc ? calc.taxRefund : (fin?.taxBalance && fin.taxBalance > 0 ? fin.taxBalance : 0);
+      const payableAmount = calc ? calc.taxPayable : (fin?.taxBalance && fin.taxBalance < 0 ? Math.abs(fin.taxBalance) : 0);
 
-  const handleDownloadReceipt = (record: SettlementRecord) => {
-    alert(`Đang tải Biên lai điện tử tiếp nhận & Thông báo chấp nhận hồ sơ quyết toán năm ${record.year} từ Tổng cục Thuế (PDF)...`);
-  };
+      const isSubmitted = activeProfile.filingStatus === 'submitted';
+      const isAccepted = activeProfile.filingStatus === 'accepted' || activeProfile.filingStatus === 'refund_processed';
 
-  const filteredRecords = mockSettlementRecords.filter(item => {
-    if (filter === 'draft' && item.status !== 'draft') return false;
-    if (filter === 'refunded' && item.status !== 'completed_refunded') return false;
-    if (filter === 'authorized' && item.status !== 'authorized_company') return false;
-    
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      return (
-        item.year.toString().includes(q) ||
-        item.title.toLowerCase().includes(q) ||
-        item.declarationCode.toLowerCase().includes(q) ||
-        item.taxOffice.toLowerCase().includes(q) ||
-        (item.companyName && item.companyName.toLowerCase().includes(q))
-      );
+      const status: SettlementRecord['status'] = isAccepted
+        ? 'completed_refunded'
+        : isSubmitted
+          ? 'submitted'
+          : 'draft';
+
+      const statusBadge = isAccepted
+        ? 'Đã quyết toán thành công • Kho Bạc đã giải ngân'
+        : isSubmitted
+          ? 'Đã nộp điện tử • Chờ CQT phê duyệt'
+          : 'Đang soạn thảo • Chưa nộp';
+
+      const badgeBg = isAccepted ? 'bg-emerald-50' : isSubmitted ? 'bg-blue-50' : 'bg-amber-50';
+      const badgeText = isAccepted ? 'text-[#046a4e]' : isSubmitted ? 'text-blue-800' : 'text-amber-800';
+      const badgeBorder = isAccepted ? 'border-emerald-200/90' : isSubmitted ? 'border-blue-200/90' : 'border-amber-200/90';
+
+      const companyName = incomeSources.length > 0
+        ? incomeSources.map(s => cleanPayerName(s.payerName)).join(' & ')
+        : 'Chưa khai báo nguồn thu';
+
+      const summaryNote = incomeSources.length > 0
+        ? `Hồ sơ ${activeYear}: Ghi nhận ${incomeSources.length} nguồn thu, ${dependents.length} người phụ thuộc. ${refundAmount > 0 ? `Dự kiến được hoàn trả ${new Intl.NumberFormat('vi-VN').format(refundAmount)} đ.` : payableAmount > 0 ? `Số thuế cần nộp thêm ${new Intl.NumberFormat('vi-VN').format(payableAmount)} đ.` : 'Nghĩa vụ thuế đã được cân đối.'}`
+        : 'Hồ sơ đang mở trong kỳ quyết toán hiện tại, sẵn sàng kê khai chứng từ thu nhập.';
+
+      records.push({
+        id: activeProfile.id,
+        year: activeYear,
+        title: activeProfile.periodTitle || `Hồ sơ Quyết toán Thuế TNCN Kỳ tính thuế ${activeYear}`,
+        status,
+        statusBadge,
+        badgeBg,
+        badgeText,
+        badgeBorder,
+        declarationCode: activeProfile.submissionAckCode || `02/QTT-TNCN-${activeYear}-DRAFT`,
+        taxOffice: activeProfile.taxDepartmentName || user?.taxDepartmentName || 'Cục Thuế TP Hồ Chí Minh',
+        companyName,
+        submissionDate: isSubmitted ? (activeProfile.submissionDate || 'Đã nộp qua Cổng Thuế') : `Dự kiến nộp trước 02/05/${activeYear + 1}`,
+        totalTaxableIncome,
+        taxWithheld,
+        actualTaxDue,
+        refundAmount,
+        payableAmount,
+        bankAccount: activeProfile.refundBank?.bankName 
+          ? `${activeProfile.refundBank.bankName} - STK: ${activeProfile.refundBank.accountNumber || '****'}`
+          : undefined,
+        xmlFileName: get02QttXmlFileName(user || {}, activeYear),
+        receiptFileName: `Phieu_Giai_Trinh_QTT_TNCN_${user?.mst || user?.cccd || 'CA_NHAN'}_${activeYear}.pdf`,
+        summaryNote,
+        isRealProfile: true,
+        stepsTimeline: [
+          {
+            name: `Khai báo người phụ thuộc (${dependents.length} người)`,
+            date: dependents.length > 0 ? 'Đã hoàn tất' : 'Chưa đăng ký',
+            done: dependents.length > 0,
+          },
+          {
+            name: `Đối soát ${documents.length || incomeSources.length} chứng từ khấu trừ & nguồn thu`,
+            date: (documents.length > 0 || incomeSources.length > 0) ? 'Đã đối soát' : 'Chờ tải lên',
+            done: (documents.length > 0 || incomeSources.length > 0),
+          },
+          {
+            name: 'Kiểm toán 15 quy tắc Rule Engine',
+            date: latestAuditResult ? 'Đã thẩm tra' : 'Đang chờ',
+            done: Boolean(latestAuditResult),
+          },
+          {
+            name: 'Nộp tờ khai XML lên Thuế điện tử',
+            date: isSubmitted ? 'Đã nộp điện tử' : 'Chờ hoàn tất',
+            done: isSubmitted || isAccepted,
+          },
+        ],
+      });
     }
-    return true;
-  });
+
+    // 2. Thêm các hồ sơ thực tế khác trong profilesList nếu có
+    (profilesList || []).forEach(p => {
+      if (p.id !== activeProfile?.id && !records.some(r => r.year === p.taxYear)) {
+        const fin = p.financialSummary;
+        const refund = fin?.taxBalance && fin.taxBalance > 0 ? fin.taxBalance : 0;
+        const payable = fin?.taxBalance && fin.taxBalance < 0 ? Math.abs(fin.taxBalance) : 0;
+        const isSubmitted = p.filingStatus === 'submitted';
+        const isAccepted = p.filingStatus === 'accepted' || p.filingStatus === 'refund_processed';
+
+        records.push({
+          id: p.id,
+          year: p.taxYear,
+          title: p.periodTitle || `Hồ sơ Quyết toán Thuế TNCN Kỳ tính thuế ${p.taxYear}`,
+          status: isAccepted ? 'completed_refunded' : isSubmitted ? 'submitted' : 'draft',
+          statusBadge: isAccepted ? 'Đã quyết toán thành công' : isSubmitted ? 'Đã nộp điện tử' : 'Đang soạn thảo',
+          badgeBg: isAccepted ? 'bg-emerald-50' : isSubmitted ? 'bg-blue-50' : 'bg-amber-50',
+          badgeText: isAccepted ? 'text-[#046a4e]' : isSubmitted ? 'text-blue-800' : 'text-amber-800',
+          badgeBorder: isAccepted ? 'border-emerald-200' : isSubmitted ? 'border-blue-200' : 'border-amber-200',
+          declarationCode: p.submissionAckCode || `02/QTT-TNCN-${p.taxYear}`,
+          taxOffice: p.taxDepartmentName || 'Cục Thuế TP Hồ Chí Minh',
+          totalTaxableIncome: fin?.totalTaxableIncome || 0,
+          taxWithheld: fin?.taxWithheldTotal || 0,
+          actualTaxDue: fin?.taxPayable || 0,
+          refundAmount: refund,
+          payableAmount: payable,
+          summaryNote: `Hồ sơ lưu trữ kỳ tính thuế ${p.taxYear} trên hệ thống ThuTra TNCN.`,
+          isRealProfile: true,
+          stepsTimeline: [
+            { name: 'Khởi tạo hồ sơ', date: 'Đã hoàn tất', done: true },
+            { name: 'Khai báo số liệu', date: 'Đã hoàn tất', done: true },
+            { name: 'Xác thực nghĩa vụ thuế', date: 'Đã hoàn tất', done: true },
+            { name: 'Trạng thái CQT', date: isAccepted ? 'Đã duyệt' : 'Đang xử lý', done: isAccepted },
+          ]
+        });
+      }
+    });
+
+    // Sắp xếp theo năm giảm dần
+    return records.sort((a, b) => b.year - a.year);
+  }, [activeProfile, profilesList, incomeSources, dependents, documents, latestAuditResult, user]);
+
+  // Danh sách hiển thị: Chỉ gắn thêm mẫu tham khảo khi người dùng chủ động bật
+  const displayedRecords = useMemo<SettlementRecord[]>(() => {
+    if (!showSampleReference) {
+      return realSettlementRecords;
+    }
+    const samples = samplePriorYearRecords.filter(sample => !realSettlementRecords.some(r => r.year === sample.year));
+    return [...realSettlementRecords, ...samples].sort((a, b) => b.year - a.year);
+  }, [realSettlementRecords, showSampleReference]);
+
+  // Bộ lọc tìm kiếm
+  const filteredRecords = useMemo(() => {
+    return displayedRecords.filter(item => {
+      if (filter === 'draft' && item.status !== 'draft') return false;
+      if (filter === 'refunded' && item.status !== 'completed_refunded') return false;
+      if (filter === 'authorized' && item.status !== 'authorized_company') return false;
+      
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase();
+        return (
+          item.year.toString().includes(q) ||
+          item.title.toLowerCase().includes(q) ||
+          item.declarationCode.toLowerCase().includes(q) ||
+          item.taxOffice.toLowerCase().includes(q) ||
+          (item.companyName && item.companyName.toLowerCase().includes(q))
+        );
+      }
+      return true;
+    });
+  }, [displayedRecords, filter, searchQuery]);
+
+  // Các chỉ số KPI: LUÔN tính toán 100% từ hồ sơ thực tế của tài khoản (không bao giờ gộp mẫu tham khảo)
+  const kpiStats = useMemo(() => {
+    const totalRefundAccumulated = realSettlementRecords
+      .filter(r => r.status === 'completed_refunded')
+      .reduce((acc, r) => acc + (r.refundAmount || 0), 0);
+
+    const activeRec = realSettlementRecords.find(r => r.year === (activeProfile?.taxYear || new Date().getFullYear())) || realSettlementRecords[0] || null;
+    const years = realSettlementRecords.map(r => r.year);
+    const minYear = years.length > 0 ? Math.min(...years) : (activeProfile?.taxYear || new Date().getFullYear());
+    const maxYear = years.length > 0 ? Math.max(...years) : (activeProfile?.taxYear || new Date().getFullYear());
+
+    const totalYearsText = realSettlementRecords.length > 1
+      ? `${realSettlementRecords.length} Kỳ (${minYear} - ${maxYear})`
+      : realSettlementRecords.length === 1
+        ? `Kỳ ${realSettlementRecords[0].year}`
+        : '0 Kỳ quyết toán';
+
+    return {
+      totalRefundAccumulated,
+      totalYearsText,
+      activeRecord: activeRec,
+      realCount: realSettlementRecords.length,
+    };
+  }, [realSettlementRecords, activeProfile]);
+
+  // Chuẩn bị dữ liệu xuất hồ sơ chuẩn XML / PDF
+  const prepareExportDataForRecord = (record: SettlementRecord): TaxSettlementExportData => {
+    const isCurrentActive = record.id === activeProfile?.id;
+    const calc = isCurrentActive ? latestAuditResult?.calculation : undefined;
+    const fin = isCurrentActive ? activeProfile?.financialSummary : undefined;
+
+    return {
+      taxpayer: {
+        fullName: user?.fullName || 'Người nộp thuế',
+        mst: user?.mst || '8492019482',
+        cccd: user?.cccd || '079090001234',
+        phone: user?.phone || '0909123456',
+        email: user?.email || 'user@example.com',
+        address: user?.address || 'TP. Hồ Chí Minh',
+        taxDepartmentCode: activeProfile?.taxDepartmentCode || '701',
+        taxDepartmentName: record.taxOffice,
+      },
+      financial: {
+        taxYear: record.year,
+        grossIncome: record.totalTaxableIncome,
+        personalDeduction: calc?.personalDeduction || fin?.personalDeductionAmount || 132000000,
+        dependentDeduction: calc?.dependentDeduction || fin?.dependentDeductionAmount || 0,
+        insuranceDeduction: calc?.insuranceDeduction || fin?.insuranceDeductionAmount || 0,
+        charityDeduction: calc?.charityDeduction || fin?.charityDeductionAmount || 0,
+        voluntaryPensionDeduction: calc?.voluntaryPensionDeduction || 0,
+        totalDeductions: calc?.totalDeductions || 132000000,
+        taxableIncome: calc?.taxableIncome || Math.max(0, record.totalTaxableIncome - 132000000),
+        taxLiability: record.actualTaxDue,
+        taxDeducted: record.taxWithheld,
+        taxRefund: record.refundAmount,
+        taxPayable: record.payableAmount || 0,
+        isExemptUnder50k: Boolean(calc?.isExemptUnder50k),
+        appliedBracket: calc?.appliedBracket || 1,
+        bracketDetails: calc?.bracketDetails || [],
+      },
+      incomeSources: isCurrentActive ? incomeSources : ([
+        {
+          id: `inc-${record.year}`,
+          profileId: record.id,
+          userId: user?.id || 'usr-1',
+          category: 'salary_contract' as const,
+          payerName: record.companyName || 'Tổ chức chi trả',
+          payerMst: record.companyMst || '0101248141',
+          totalIncomeGross: record.totalTaxableIncome,
+          totalTaxableIncome: record.totalTaxableIncome,
+          taxWithheld: record.taxWithheld,
+          insuranceDeduction: 0,
+          isActiveInDecember: true,
+          workingMonthsCount: 12,
+          withholdingRate: 10,
+          applyPersonalDeduction: true,
+          personalDeductionMonths: 12,
+          hasWithholdingCert: true,
+          isSelfCommitted: false,
+          notes: 'Dữ liệu lưu trữ năm trước',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        }
+      ] as any[]),
+      dependents: isCurrentActive ? dependents : [],
+      documents: isCurrentActive ? documents : [],
+      findings: isCurrentActive ? (latestAuditResult?.findings || []) : [],
+      auditRunId: latestAuditResult?.auditRunId || `AUDIT-${record.year}-ARCHIVED`,
+      exportTimestamp: new Date().toISOString(),
+    };
+  };
+
+  // Tải tệp XML chuẩn của Tổng cục Thuế
+  const handleDownloadXml = (record: SettlementRecord) => {
+    try {
+      const exportData = prepareExportDataForRecord(record);
+      const xmlContent = build02QttXml(exportData);
+      const fileName = get02QttXmlFileName(exportData.taxpayer, record.year);
+      downloadXmlFile(xmlContent, fileName);
+    } catch (err) {
+      console.error('Lỗi tải XML tờ khai:', err);
+      alert('Không thể tạo tệp XML tờ khai lúc này.');
+    }
+  };
+
+  // Tải hoặc in Phiếu tổng hợp giải trình quyết toán thuế PDF
+  const handleDownloadPdf = async (record: SettlementRecord) => {
+    try {
+      const exportData = prepareExportDataForRecord(record);
+      const fileName = getSettlementPdfFileName(exportData.taxpayer, record.year);
+      await downloadSettlementPdfFile(exportData, fileName);
+    } catch {
+      // Fallback mở cửa sổ in ấn
+      const exportData = prepareExportDataForRecord(record);
+      printSettlementReport(exportData);
+    }
+  };
 
   const handleBackToDashboard = () => {
     if (onNavigate) onNavigate('dashboard');
@@ -242,367 +465,473 @@ export const SettlementHistoryPage: React.FC<SettlementHistoryPageProps> = ({
         </button>
       </div>
 
-          {/* Top Hero Banner */}
-          <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 rounded-2xl p-6 text-white shadow-sm border border-slate-700/60 relative overflow-hidden">
-            <div className="absolute right-0 top-0 bottom-0 w-96 bg-gradient-to-l from-emerald-500/10 to-transparent pointer-events-none" />
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 relative z-10">
-              <div className="space-y-2 max-w-2xl">
-                <div className="inline-flex items-center gap-2 bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[11px] font-bold px-3 py-1 rounded-full uppercase tracking-wider">
-                  <History className="w-3.5 h-3.5" />
-                  <span>Sổ cái Quyết toán Thuế TNCN (2022 - 2024)</span>
-                </div>
-                <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-white">
-                  Lịch Sử Quyết Toán & Tiến Trình Hoàn Thuế
-                </h1>
-                <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                  Theo dõi trạng thái tiếp nhận tờ khai 02/QTT, kết quả rà soát hồ sơ, lệnh chuyển tiền hoàn thuế từ Kho bạc Nhà nước và lưu trữ chứng từ pháp lý qua từng năm tài chính.
-                </p>
-              </div>
-
-              {/* Quick Stat Pill */}
-              <div className="bg-white/10 backdrop-blur-md border border-white/10 rounded-2xl p-4 min-w-[240px] space-y-2 shrink-0">
-                <div className="flex items-center justify-between text-xs text-slate-300">
-                  <span>Tổng tiền đã hoàn lũy kế:</span>
-                  <span className="text-emerald-400 font-bold">100% Đã nhận</span>
-                </div>
-                <div className="text-2xl font-black text-emerald-400">
-                  +6.200.000 đ
-                </div>
-                <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Đã giải ngân qua Vietcombank</span>
-                </div>
-              </div>
+      {/* Top Hero Banner */}
+      <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 rounded-2xl p-6 text-white shadow-sm border border-slate-700/60 relative overflow-hidden">
+        <div className="absolute right-0 top-0 bottom-0 w-96 bg-gradient-to-l from-emerald-500/10 to-transparent pointer-events-none" />
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 relative z-10">
+          <div className="space-y-2 max-w-2xl">
+            <div className="inline-flex items-center gap-2 bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[11px] font-bold px-3 py-1 rounded-full uppercase tracking-wider">
+              <History className="w-3.5 h-3.5" />
+              <span>Sổ cái Quyết toán Thuế TNCN ({kpiStats.totalYearsText})</span>
             </div>
+            <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-white">
+              Lịch Sử Quyết Toán &amp; Tiến Trình Hoàn Thuế
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+              Dữ liệu quyết toán thời gian thực của người nộp thuế <strong>{user?.fullName || 'Người nộp thuế'}</strong> (MST: {user?.mst || 'Chưa đăng ký'}), kết nối trực tiếp với kết quả tính thuế lũy tiến và tờ khai 02/QTT-TNCN.
+            </p>
           </div>
 
-          {/* Quick Metrics KPI Strip */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-white border border-slate-200/90 rounded-2xl p-4 shadow-2xs">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-emerald-50 text-[#046a4e] flex items-center justify-center">
-                  <Calendar className="w-5 h-5" />
-                </div>
-                <div>
-                  <span className="text-[11px] font-medium text-slate-400 block">Kỳ tính thuế theo dõi</span>
-                  <strong className="text-base font-extrabold text-slate-900">3 Năm (2022 - 2024)</strong>
-                </div>
-              </div>
+          {/* Quick Stat Pill */}
+          <div className="bg-white/10 backdrop-blur-md border border-white/10 rounded-2xl p-4 min-w-[240px] space-y-2 shrink-0">
+            <div className="flex items-center justify-between text-xs text-slate-300">
+              <span>Tổng tiền đã hoàn lũy kế:</span>
+              <span className="text-emerald-400 font-bold">Kho Bạc chi trả</span>
             </div>
-
-            <div className="bg-white border border-slate-200/90 rounded-2xl p-4 shadow-2xs">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
-                  <Clock className="w-5 h-5" />
-                </div>
-                <div>
-                  <span className="text-[11px] font-medium text-slate-400 block">Hồ sơ đang mở</span>
-                  <strong className="text-base font-extrabold text-slate-900">Kỳ 2024 (Đang soạn)</strong>
-                </div>
-              </div>
+            <div className="text-2xl font-black text-emerald-400">
+              +{new Intl.NumberFormat('vi-VN').format(kpiStats.totalRefundAccumulated)} đ
             </div>
-
-            <div className="bg-white border border-slate-200/90 rounded-2xl p-4 shadow-2xs">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center">
-                  <DollarSign className="w-5 h-5" />
-                </div>
-                <div>
-                  <span className="text-[11px] font-medium text-slate-400 block">Dự kiến hoàn năm 2024</span>
-                  <strong className="text-base font-extrabold text-emerald-600">+18.450.000 đ</strong>
-                </div>
-              </div>
-            </div>
-
-            <div className="bg-white border border-slate-200/90 rounded-2xl p-4 shadow-2xs">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center">
-                  <ShieldCheck className="w-5 h-5" />
-                </div>
-                <div>
-                  <span className="text-[11px] font-medium text-slate-400 block">Tuân thủ pháp lý</span>
-                  <strong className="text-base font-extrabold text-blue-700">100% An toàn CQT</strong>
-                </div>
-              </div>
+            <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+              <span>{user?.mst ? `MST: ${user.mst}` : 'Tài khoản cá nhân'}</span>
             </div>
           </div>
+        </div>
+      </div>
 
-          {/* Filter & Search Toolbar */}
-          <div className="bg-white border border-slate-200/90 rounded-2xl p-3.5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            {/* Filter Pills */}
-            <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
-              <button
-                type="button"
-                onClick={() => setFilter('all')}
-                className={`px-3 py-1.5 rounded-xl transition-all cursor-pointer ${
-                  filter === 'all'
-                    ? 'bg-[#046a4e] text-white shadow-2xs'
-                    : 'text-slate-600 hover:bg-slate-100'
-                }`}
-              >
-                Tất cả các năm (3)
-              </button>
-              <button
-                type="button"
-                onClick={() => setFilter('draft')}
-                className={`px-3 py-1.5 rounded-xl transition-all cursor-pointer ${
-                  filter === 'draft'
-                    ? 'bg-amber-600 text-white shadow-2xs'
-                    : 'text-slate-600 hover:bg-slate-100'
-                }`}
-              >
-                Đang soạn thảo (1)
-              </button>
-              <button
-                type="button"
-                onClick={() => setFilter('refunded')}
-                className={`px-3 py-1.5 rounded-xl transition-all cursor-pointer ${
-                  filter === 'refunded'
-                    ? 'bg-emerald-600 text-white shadow-2xs'
-                    : 'text-slate-600 hover:bg-slate-100'
-                }`}
-              >
-                Đã hoàn thuế (1)
-              </button>
-              <button
-                type="button"
-                onClick={() => setFilter('authorized')}
-                className={`px-3 py-1.5 rounded-xl transition-all cursor-pointer ${
-                  filter === 'authorized'
-                    ? 'bg-blue-600 text-white shadow-2xs'
-                    : 'text-slate-600 hover:bg-slate-100'
-                }`}
-              >
-                Ủy quyền DN (1)
-              </button>
+      {/* Quick Metrics KPI Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white border border-slate-200/90 rounded-2xl p-4 shadow-2xs">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-emerald-50 text-[#046a4e] flex items-center justify-center">
+              <Calendar className="w-5 h-5" />
             </div>
-
-            {/* Search Input */}
-            <div className="relative w-full sm:w-72">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Tìm năm, mã tờ khai, cơ quan thuế..."
-                className="w-full pl-9 pr-3 py-1.5 text-xs bg-slate-50 hover:bg-white focus:bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#046a4e]/20 focus:border-[#046a4e] text-slate-700"
-              />
+            <div>
+              <span className="text-[11px] font-medium text-slate-400 block">Kỳ tính thuế theo dõi</span>
+              <strong className="text-base font-extrabold text-slate-900">{kpiStats.totalYearsText}</strong>
             </div>
           </div>
+        </div>
 
-          {/* List of Settlement Records by Tax Year */}
-          <div className="space-y-4">
-            {filteredRecords.map((record) => {
-              const isYear2024 = record.year === 2024;
-              const isYear2023 = record.year === 2023;
-              const isYear2022 = record.year === 2022;
+        <div className="bg-white border border-slate-200/90 rounded-2xl p-4 shadow-2xs">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
+              <Clock className="w-5 h-5" />
+            </div>
+            <div>
+              <span className="text-[11px] font-medium text-slate-400 block">Hồ sơ hiện hành</span>
+              <strong className="text-base font-extrabold text-slate-900">
+                {kpiStats.activeRecord 
+                  ? `Kỳ ${kpiStats.activeRecord.year} (${kpiStats.activeRecord.status === 'submitted' ? 'Đã nộp' : kpiStats.activeRecord.status === 'completed_refunded' ? 'Đã hoàn' : 'Đang kê khai'})`
+                  : 'Chưa khởi tạo'}
+              </strong>
+            </div>
+          </div>
+        </div>
 
-              return (
-                <div
-                  key={record.id}
-                  className="bg-white border border-slate-200/90 rounded-2xl p-5 sm:p-6 shadow-xs hover:border-slate-300 transition-all space-y-4"
-                >
-                  {/* Top Row: Year, Title, Status Badge */}
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
-                    <div className="flex items-start sm:items-center gap-3">
-                      <div className={`w-12 h-12 rounded-2xl flex items-center justify-center font-black text-sm shrink-0 shadow-inner ${
-                        isYear2024 ? 'bg-amber-100 text-amber-800' : isYear2023 ? 'bg-emerald-100 text-[#046a4e]' : 'bg-blue-100 text-blue-800'
-                      }`}>
-                        {record.year}
-                      </div>
-                      <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="font-extrabold text-slate-900 text-sm sm:text-base tracking-tight">
-                            {record.title}
-                          </h3>
-                        </div>
-                        <p className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-2">
-                          <span className="font-mono text-[11px] text-slate-600 font-semibold">
-                            Mã hồ sơ: {record.declarationCode}
-                          </span>
-                          <span>•</span>
-                          <span>{record.taxOffice}</span>
-                        </p>
-                      </div>
+        <div className="bg-white border border-slate-200/90 rounded-2xl p-4 shadow-2xs">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center">
+              <DollarSign className="w-5 h-5" />
+            </div>
+            <div>
+              <span className="text-[11px] font-medium text-slate-400 block">
+                {kpiStats.activeRecord ? `Dự kiến kỳ ${kpiStats.activeRecord.year}` : 'Nghĩa vụ ước tính'}
+              </span>
+              <strong className={`text-base font-extrabold ${kpiStats.activeRecord && kpiStats.activeRecord.refundAmount > 0 ? 'text-emerald-600' : kpiStats.activeRecord && kpiStats.activeRecord.payableAmount && kpiStats.activeRecord.payableAmount > 0 ? 'text-rose-600' : 'text-slate-900'}`}>
+                {kpiStats.activeRecord && kpiStats.activeRecord.refundAmount > 0
+                  ? `+${new Intl.NumberFormat('vi-VN').format(kpiStats.activeRecord.refundAmount)} đ`
+                  : kpiStats.activeRecord && kpiStats.activeRecord.payableAmount && kpiStats.activeRecord.payableAmount > 0
+                    ? `-${new Intl.NumberFormat('vi-VN').format(kpiStats.activeRecord.payableAmount)} đ`
+                    : '0 đ'}
+              </strong>
+            </div>
+          </div>
+        </div>
+
+        <div className="bg-white border border-slate-200/90 rounded-2xl p-4 shadow-2xs">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div>
+              <span className="text-[11px] font-medium text-slate-400 block">Tuân thủ pháp lý</span>
+              <strong className="text-base font-extrabold text-blue-700">100% Chuẩn TT 80</strong>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Filter & Search Toolbar */}
+      <div className="bg-white border border-slate-200/90 rounded-2xl p-3.5 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        {/* Filter Pills */}
+        <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
+          <button
+            type="button"
+            onClick={() => setFilter('all')}
+            className={`px-3 py-1.5 rounded-xl transition-all cursor-pointer ${
+              filter === 'all'
+                ? 'bg-[#046a4e] text-white shadow-2xs'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            Tất cả ({displayedRecords.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setFilter('draft')}
+            className={`px-3 py-1.5 rounded-xl transition-all cursor-pointer ${
+              filter === 'draft'
+                ? 'bg-amber-600 text-white shadow-2xs'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            Đang soạn thảo ({displayedRecords.filter(r => r.status === 'draft').length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setFilter('refunded')}
+            className={`px-3 py-1.5 rounded-xl transition-all cursor-pointer ${
+              filter === 'refunded'
+                ? 'bg-emerald-600 text-white shadow-2xs'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            Đã hoàn thuế ({displayedRecords.filter(r => r.status === 'completed_refunded').length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setFilter('authorized')}
+            className={`px-3 py-1.5 rounded-xl transition-all cursor-pointer ${
+              filter === 'authorized'
+                ? 'bg-blue-600 text-white shadow-2xs'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            Ủy quyền DN ({displayedRecords.filter(r => r.status === 'authorized_company').length})
+          </button>
+        </div>
+
+        {/* Right actions: Toggle sample reference + Search Input */}
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setShowSampleReference(prev => !prev)}
+            className={`text-xs font-semibold px-3 py-1.5 rounded-xl border transition-all flex items-center justify-center gap-1.5 cursor-pointer shrink-0 ${
+              showSampleReference
+                ? 'bg-slate-800 text-white border-slate-700 shadow-2xs'
+                : 'bg-white text-slate-600 hover:bg-slate-50 border-slate-200'
+            }`}
+            title="Bật/Tắt hiển thị hồ sơ mẫu tham khảo các năm trước"
+          >
+            <BookOpen className="w-3.5 h-3.5 text-slate-400" />
+            <span>{showSampleReference ? 'Ẩn hồ sơ mẫu' : 'Xem mẫu năm trước (2023, 2022)'}</span>
+          </button>
+
+          <div className="relative w-full sm:w-60">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Tìm năm, mã tờ khai, cơ quan thuế..."
+              className="w-full pl-9 pr-3 py-1.5 text-xs bg-slate-50 hover:bg-white focus:bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#046a4e]/20 focus:border-[#046a4e] text-slate-700"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Sample Reference Banner (when enabled) */}
+      {showSampleReference && (
+        <div className="bg-amber-50/80 border border-amber-200 rounded-2xl p-3.5 text-xs text-amber-900 flex items-start sm:items-center justify-between gap-3 shadow-2xs">
+          <div className="flex items-start sm:items-center gap-2.5">
+            <Info className="w-4 h-4 text-amber-700 shrink-0 mt-0.5 sm:mt-0" />
+            <span className="leading-relaxed">
+              <strong>Chế độ tham khảo mẫu đang bật:</strong> Hệ thống hiển thị thêm các hồ sơ mẫu năm trước (2023, 2022) nhằm minh họa quy trình hoàn thuế và ủy quyền quyết toán qua doanh nghiệp. Dữ liệu này <strong>không thuộc hồ sơ của bạn</strong> và <strong>không tính vào KPI</strong>.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowSampleReference(false)}
+            className="text-amber-800 hover:text-amber-950 font-bold underline text-[11px] shrink-0 cursor-pointer"
+          >
+            Ẩn dữ liệu mẫu
+          </button>
+        </div>
+      )}
+
+      {/* Notice for Single Year Account (when sample is hidden) */}
+      {!showSampleReference && realSettlementRecords.length === 1 && (
+        <div className="bg-slate-50 border border-slate-200/80 rounded-2xl p-3.5 text-xs text-slate-600 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
+          <div className="flex items-center gap-2">
+            <Info className="w-4 h-4 text-slate-400 shrink-0" />
+            <span>Tài khoản của bạn hiện chỉ có hồ sơ quyết toán kỳ tính thuế <strong>{realSettlementRecords[0].year}</strong>. Các năm trước đó chưa phát sinh hồ sơ kê khai.</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowSampleReference(true)}
+            className="text-[#046a4e] hover:text-[#03543e] font-bold text-xs flex items-center gap-1 self-start sm:self-auto cursor-pointer"
+          >
+            <span>Xem hồ sơ mẫu tham khảo</span>
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Empty State when no records at all */}
+      {filteredRecords.length === 0 && (
+        <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-3">
+          <div className="w-12 h-12 rounded-full bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
+            <History className="w-6 h-6" />
+          </div>
+          <h4 className="text-sm font-bold text-slate-800">Không tìm thấy hồ sơ quyết toán</h4>
+          <p className="text-xs text-slate-500 max-w-sm mx-auto">
+            {searchQuery 
+              ? `Không có hồ sơ nào khớp với từ khóa "${searchQuery}".` 
+              : 'Chưa có hồ sơ quyết toán nào trong trạng thái đã chọn.'}
+          </p>
+          {!showSampleReference && (
+            <button
+              type="button"
+              onClick={() => setShowSampleReference(true)}
+              className="text-xs font-semibold text-[#046a4e] hover:underline inline-flex items-center gap-1 cursor-pointer"
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              <span>Xem các hồ sơ mẫu tham khảo (2023, 2022)</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* List of Settlement Records by Tax Year */}
+      <div className="space-y-4">
+        {filteredRecords.map((record) => {
+          const isYearActive = record.isRealProfile;
+
+          return (
+            <div
+              key={record.id}
+              className={`bg-white border rounded-2xl p-5 sm:p-6 shadow-xs transition-all space-y-4 ${
+                isYearActive ? 'border-emerald-300 ring-1 ring-emerald-400/20' : 'border-slate-200/90 hover:border-slate-300'
+              }`}
+            >
+              {/* Top Row: Year, Title, Status Badge */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+                <div className="flex items-start sm:items-center gap-3">
+                  <div className={`w-12 h-12 rounded-2xl flex items-center justify-center font-black text-sm shrink-0 shadow-inner ${
+                    record.status === 'draft' 
+                      ? 'bg-amber-100 text-amber-800' 
+                      : record.status === 'completed_refunded' 
+                        ? 'bg-emerald-100 text-[#046a4e]' 
+                        : 'bg-blue-100 text-blue-800'
+                  }`}>
+                    {record.year}
+                  </div>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="font-extrabold text-slate-900 text-sm sm:text-base tracking-tight">
+                        {record.title}
+                      </h3>
+                      {record.isRealProfile && (
+                        <span className="text-[10px] bg-emerald-100 text-emerald-800 font-bold px-2 py-0.5 rounded-full">
+                          Hồ sơ hiện hành
+                        </span>
+                      )}
+                      {record.isReference && (
+                        <span className="text-[10px] bg-slate-100 text-slate-600 font-medium px-2 py-0.5 rounded-full">
+                          Tham khảo năm trước
+                        </span>
+                      )}
                     </div>
+                    <p className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-[11px] text-slate-600 font-semibold">
+                        Mã hồ sơ: {record.declarationCode}
+                      </span>
+                      <span>•</span>
+                      <span>{record.taxOffice}</span>
+                    </p>
+                  </div>
+                </div>
 
-                    <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border shrink-0 self-start sm:self-center shadow-2xs ${record.badgeBg} ${record.badgeText} ${record.badgeBorder}`}>
-                      {isYear2024 && <Clock className="w-3.5 h-3.5 animate-pulse" />}
-                      {isYear2023 && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />}
-                      {isYear2022 && <Building2 className="w-3.5 h-3.5 text-blue-600" />}
-                      <span>{record.statusBadge}</span>
+                <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border shrink-0 self-start sm:self-center shadow-2xs ${record.badgeBg} ${record.badgeText} ${record.badgeBorder}`}>
+                  {record.status === 'draft' && <Clock className="w-3.5 h-3.5 animate-pulse" />}
+                  {record.status === 'completed_refunded' && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />}
+                  {record.status === 'submitted' && <ShieldCheck className="w-3.5 h-3.5 text-blue-600" />}
+                  {record.status === 'authorized_company' && <Building2 className="w-3.5 h-3.5 text-blue-600" />}
+                  <span>{record.statusBadge}</span>
+                </span>
+              </div>
+
+              {/* Middle Content 3-Column Grid */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs bg-slate-50/70 rounded-xl p-4 border border-slate-200/70">
+                {/* Col 1: Financial Figures */}
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                    Số liệu quyết toán
+                  </span>
+                  <div className="flex justify-between text-slate-600">
+                    <span>Tổng thu nhập chịu thuế:</span>
+                    <strong className="text-slate-900 font-bold">
+                      {new Intl.NumberFormat('vi-VN').format(record.totalTaxableIncome)} đ
+                    </strong>
+                  </div>
+                  <div className="flex justify-between text-slate-600">
+                    <span>Thuế đã tạm khấu trừ:</span>
+                    <span className="text-slate-800 font-semibold">
+                      {new Intl.NumberFormat('vi-VN').format(record.taxWithheld)} đ
                     </span>
                   </div>
-
-                  {/* Middle Content 3-Column Grid */}
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs bg-slate-50/70 rounded-xl p-4 border border-slate-200/70">
-                    {/* Col 1: Financial Figures */}
-                    <div className="space-y-1.5">
-                      <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                        Số liệu quyết toán
-                      </span>
-                      <div className="flex justify-between text-slate-600">
-                        <span>Tổng thu nhập chịu thuế:</span>
-                        <strong className="text-slate-900 font-bold">
-                          {new Intl.NumberFormat('vi-VN').format(record.totalTaxableIncome)} đ
-                        </strong>
-                      </div>
-                      <div className="flex justify-between text-slate-600">
-                        <span>Thuế đã tạm khấu trừ:</span>
-                        <span className="text-slate-800 font-semibold">
-                          {new Intl.NumberFormat('vi-VN').format(record.taxWithheld)} đ
-                        </span>
-                      </div>
-                      <div className="flex justify-between text-slate-600">
-                        <span>Thuế thực tế phải nộp:</span>
-                        <span className="text-slate-800 font-semibold">
-                          {new Intl.NumberFormat('vi-VN').format(record.actualTaxDue)} đ
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Col 2: Settlement Status & Refund */}
-                    <div className="space-y-1.5 border-t md:border-t-0 md:border-l border-slate-200/80 pt-2 md:pt-0 md:pl-4">
-                      <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                        Kết quả hoàn thuế / Nghĩa vụ
-                      </span>
-                      {record.refundAmount > 0 ? (
-                        <div>
-                          <div className="text-lg sm:text-xl font-black text-[#046a4e]">
-                            +{new Intl.NumberFormat('vi-VN').format(record.refundAmount)} đ
-                          </div>
-                          <span className="text-[11px] text-slate-500 font-medium block mt-0.5">
-                            {isYear2023 ? 'Đã giải ngân về tài khoản ngân hàng' : 'Dự kiến được Kho Bạc hoàn trả'}
-                          </span>
-                        </div>
-                      ) : (
-                        <div>
-                          <div className="text-sm font-extrabold text-blue-800">
-                            Cân bằng nghĩa vụ thuế (0 đ)
-                          </div>
-                          <span className="text-[11px] text-slate-500 block mt-0.5">
-                            Doanh nghiệp chi trả đã khấu trừ đủ 100%
-                          </span>
-                        </div>
-                      )}
-
-                      {record.bankAccount && (
-                        <div className="text-[11px] text-slate-500 font-mono mt-1 flex items-center gap-1">
-                          <CreditCard className="w-3 h-3 text-slate-400 shrink-0" />
-                          <span>{record.bankAccount}</span>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Col 3: Submission Info & Organization */}
-                    <div className="space-y-1.5 border-t md:border-t-0 md:border-l border-slate-200/80 pt-2 md:pt-0 md:pl-4">
-                      <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
-                        Đơn vị chi trả & Pháp lý
-                      </span>
-                      <p className="text-slate-700 font-medium leading-relaxed">
-                        {record.companyName}
-                      </p>
-                      {record.submissionDate && (
-                        <p className="text-[11px] text-slate-500 font-mono">
-                          Thời gian: {record.submissionDate}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Description note */}
-                  <div className="text-xs text-slate-600 bg-white p-3 rounded-xl border border-slate-100 flex items-start gap-2">
-                    <AlertCircle className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
-                    <span className="leading-relaxed">{record.summaryNote}</span>
-                  </div>
-
-                  {/* Bottom Actions Row tailored per year */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                    {/* Action 1: Year 2024 -> Tiếp tục quyết toán */}
-                    {isYear2024 && (
-                      <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
-                        <button
-                          type="button"
-                          onClick={handleContinueSettlement}
-                          className="bg-[#046a4e] hover:bg-[#03543e] active:scale-[0.99] text-white text-xs font-bold px-5 py-2.5 rounded-xl transition-all shadow-xs flex items-center gap-1.5 cursor-pointer w-full sm:w-auto justify-center"
-                        >
-                          <span>Tiếp tục quyết toán</span>
-                          <ArrowRight className="w-4 h-4 text-emerald-200" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedRecord(record)}
-                          className="bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold px-4 py-2.5 rounded-xl transition-colors shadow-2xs flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Eye className="w-3.5 h-3.5 text-slate-400" />
-                          <span>Xem tiến trình</span>
-                        </button>
-                      </div>
-                    )}
-
-                    {/* Action 2: Year 2023 -> Tải lại XML & Tải biên lai CQT */}
-                    {isYear2023 && (
-                      <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
-                        <button
-                          type="button"
-                          onClick={() => handleDownloadXml(record)}
-                          className="bg-[#046a4e] hover:bg-[#03543e] active:scale-[0.99] text-white text-xs font-semibold px-4 py-2 rounded-xl transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <FileCode className="w-3.5 h-3.5 text-emerald-200" />
-                          <span>Tải lại tờ khai XML</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleDownloadReceipt(record)}
-                          className="bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold px-4 py-2 rounded-xl transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Download className="w-3.5 h-3.5 text-slate-500" />
-                          <span>Tải biên lai CQT</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setSelectedRecord(record)}
-                          className="text-xs text-slate-600 hover:text-[#046a4e] font-medium px-2 py-1 rounded-lg hover:bg-slate-100 transition-colors flex items-center gap-1 cursor-pointer"
-                        >
-                          <span>Chi tiết hồ sơ</span>
-                          <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-                        </button>
-                      </div>
-                    )}
-
-                    {/* Action 3: Year 2022 -> Giấy xác nhận ủy quyền */}
-                    {isYear2022 && (
-                      <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
-                        <button
-                          type="button"
-                          onClick={() => alert('Đang tải Giấy xác nhận đã hoàn thành quyết toán thuế năm 2022 do Công ty FPT phát hành...')}
-                          className="bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold px-4 py-2 rounded-xl transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <FileText className="w-3.5 h-3.5 text-slate-500" />
-                          <span>Tải giấy xác nhận ủy quyền (Mẫu 08)</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setSelectedRecord(record)}
-                          className="text-xs text-slate-600 hover:text-[#046a4e] font-medium px-2 py-1 rounded-lg hover:bg-slate-100 transition-colors flex items-center gap-1 cursor-pointer"
-                        >
-                          <span>Xem chi tiết</span>
-                          <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-                        </button>
-                      </div>
-                    )}
-
-                    <span className="text-[11px] text-slate-400 italic font-normal">
-                      Lưu trữ chuẩn eTax & Cổng Thuế điện tử
+                  <div className="flex justify-between text-slate-600">
+                    <span>Thuế phát sinh thực tế:</span>
+                    <span className="text-slate-800 font-semibold">
+                      {new Intl.NumberFormat('vi-VN').format(record.actualTaxDue)} đ
                     </span>
                   </div>
                 </div>
-              );
-            })}
-          </div>
+
+                {/* Col 2: Settlement Status & Refund */}
+                <div className="space-y-1.5 border-t md:border-t-0 md:border-l border-slate-200/80 pt-2 md:pt-0 md:pl-4">
+                  <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                    Kết quả hoàn thuế / Nghĩa vụ
+                  </span>
+                  {record.refundAmount > 0 ? (
+                    <div>
+                      <div className="text-lg sm:text-xl font-black text-[#046a4e]">
+                        +{new Intl.NumberFormat('vi-VN').format(record.refundAmount)} đ
+                      </div>
+                      <span className="text-[11px] text-slate-500 font-medium block mt-0.5">
+                        {record.status === 'completed_refunded' ? 'Đã giải ngân về tài khoản ngân hàng' : 'Đủ điều kiện đề nghị Kho Bạc hoàn trả'}
+                      </span>
+                    </div>
+                  ) : record.payableAmount && record.payableAmount > 0 ? (
+                    <div>
+                      <div className="text-lg sm:text-xl font-black text-rose-600">
+                        -{new Intl.NumberFormat('vi-VN').format(record.payableAmount)} đ
+                      </div>
+                      <span className="text-[11px] text-slate-500 font-medium block mt-0.5">
+                        Số thuế phát sinh cần nộp vào NSNN
+                      </span>
+                    </div>
+                  ) : (
+                    <div>
+                      <div className="text-sm font-extrabold text-blue-800">
+                        Cân bằng nghĩa vụ thuế (0 đ)
+                      </div>
+                      <span className="text-[11px] text-slate-500 block mt-0.5">
+                        Thuế phát sinh bằng số thuế đã tạm khấu trừ
+                      </span>
+                    </div>
+                  )}
+
+                  {record.bankAccount && (
+                    <div className="text-[11px] text-slate-500 font-mono mt-1 flex items-center gap-1">
+                      <CreditCard className="w-3 h-3 text-slate-400 shrink-0" />
+                      <span>{record.bankAccount}</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Col 3: Submission Info & Organization */}
+                <div className="space-y-1.5 border-t md:border-t-0 md:border-l border-slate-200/80 pt-2 md:pt-0 md:pl-4">
+                  <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">
+                    Đơn vị chi trả thu nhập
+                  </span>
+                  <p className="text-slate-700 font-medium leading-relaxed">
+                    {record.companyName}
+                  </p>
+                  {record.submissionDate && (
+                    <p className="text-[11px] text-slate-500 font-mono">
+                      Thời gian: {record.submissionDate}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* Description note */}
+              <div className="text-xs text-slate-600 bg-white p-3 rounded-xl border border-slate-100 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                <span className="leading-relaxed">{record.summaryNote}</span>
+              </div>
+
+              {/* Bottom Actions Row */}
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                {record.isRealProfile ? (
+                  <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+                    <button
+                      type="button"
+                      onClick={handleContinueSettlement}
+                      className="bg-[#046a4e] hover:bg-[#03543e] active:scale-[0.99] text-white text-xs font-bold px-4 py-2.5 rounded-xl transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <span>Tiếp tục quyết toán</span>
+                      <ArrowRight className="w-4 h-4 text-emerald-200" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadXml(record)}
+                      className="bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold px-3.5 py-2.5 rounded-xl transition-colors shadow-2xs flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <FileCode className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Xuất XML 02/QTT</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadPdf(record)}
+                      className="bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold px-3.5 py-2.5 rounded-xl transition-colors shadow-2xs flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-indigo-600" />
+                      <span>Báo cáo giải trình PDF</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setSelectedRecord(record)}
+                      className="bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold px-3 py-2.5 rounded-xl transition-colors shadow-2xs flex items-center gap-1 cursor-pointer"
+                    >
+                      <Eye className="w-3.5 h-3.5 text-slate-400" />
+                      <span>Tiến trình</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadXml(record)}
+                      className="bg-[#046a4e] hover:bg-[#03543e] active:scale-[0.99] text-white text-xs font-semibold px-4 py-2 rounded-xl transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <FileCode className="w-3.5 h-3.5 text-emerald-200" />
+                      <span>Tải lại tờ khai XML</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadPdf(record)}
+                      className="bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold px-4 py-2 rounded-xl transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5 text-slate-500" />
+                      <span>Biên lai CQT (PDF)</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setSelectedRecord(record)}
+                      className="text-xs text-slate-600 hover:text-[#046a4e] font-medium px-2 py-1 rounded-lg hover:bg-slate-100 transition-colors flex items-center gap-1 cursor-pointer"
+                    >
+                      <span>Chi tiết hồ sơ</span>
+                      <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                    </button>
+                  </div>
+                )}
+
+                <span className="text-[11px] text-slate-400 italic font-normal">
+                  Lưu trữ chuẩn eTax &amp; Cổng Thuế điện tử
+                </span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
 
       {/* Detail Modal for a specific year */}
       {selectedRecord && (
@@ -665,7 +994,7 @@ export const SettlementHistoryPage: React.FC<SettlementHistoryPageProps> = ({
               >
                 Đóng
               </button>
-              {selectedRecord.year === 2024 ? (
+              {selectedRecord.isRealProfile ? (
                 <button
                   type="button"
                   onClick={() => {
@@ -674,7 +1003,7 @@ export const SettlementHistoryPage: React.FC<SettlementHistoryPageProps> = ({
                   }}
                   className="bg-[#046a4e] hover:bg-[#03543e] text-white text-xs font-semibold px-4 py-2 rounded-xl transition-colors cursor-pointer"
                 >
-                  Mở tờ khai 2024 →
+                  Mở tờ khai {selectedRecord.year} →
                 </button>
               ) : (
                 <button
@@ -695,3 +1024,4 @@ export const SettlementHistoryPage: React.FC<SettlementHistoryPageProps> = ({
     </div>
   );
 };
+export default SettlementHistoryPage;

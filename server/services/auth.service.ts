@@ -6,6 +6,7 @@
 import bcrypt from 'bcryptjs';
 import { PoolClient } from 'pg';
 import { pool } from '../config/database';
+import { env } from '../config/env.config';
 import { emailService } from './email.service';
 import { userRepository } from '../repositories/user.repository';
 import { tokenService } from './token.service';
@@ -23,7 +24,9 @@ import type {
   UserContext,
   RegisterRequestDto,
   UpdateProfileDto,
-  ChangePasswordDto 
+  ChangePasswordDto,
+  ForgotPasswordRequestDto,
+  ResetPasswordRequestDto
 } from '../types/auth.types';
 
 export class AuthService {
@@ -54,21 +57,26 @@ export class AuthService {
 
     // 3. Thu hồi/xóa các mã OTP chưa sử dụng trước đó cho email này
     await runner.query(
-      `DELETE FROM email_verifications WHERE email = $1 AND is_verified = FALSE;`,
+      `DELETE FROM email_verifications WHERE email = $1 AND purpose = 'register' AND is_verified = FALSE;`,
       [trimmedEmail]
     );
 
     // 4. Lưu mã OTP mới vào cơ sở dữ liệu
     await runner.query(
-      `INSERT INTO email_verifications (email, otp_code, expires_at) VALUES ($1, $2, $3);`,
+      `INSERT INTO email_verifications (email, otp_code, purpose, expires_at) VALUES ($1, $2, 'register', $3);`,
       [trimmedEmail, otpCode, expiresAt]
     );
 
     // 5. Gửi email xác thực kèm OTP
-    await emailService.sendRegisterOtp(trimmedEmail, otpCode);
+    const emailResult = await emailService.sendRegisterOtp(trimmedEmail, otpCode);
+
+    let message = 'Mã xác thực OTP đã được gửi về email của bạn (hiệu lực trong 5 phút).';
+    if (!emailResult.sentViaSmtp && env.NODE_ENV !== 'production') {
+      message = 'Mã xác thực OTP đã được tạo (Chế độ phát triển Local: Mã OTP hiển thị trên Terminal máy chủ).';
+    }
 
     return {
-      message: 'Mã xác thực OTP đã được gửi về email của bạn (hiệu lực trong 5 phút).',
+      message,
     };
   }
 
@@ -97,7 +105,7 @@ export class AuthService {
     const otpRes = await runner.query(
       `SELECT id, otp_code, expires_at, is_verified 
        FROM email_verifications 
-       WHERE email = $1 
+       WHERE email = $1 AND purpose = 'register'
        ORDER BY created_at DESC 
        LIMIT 1;`,
       [trimmedEmail]
@@ -369,6 +377,126 @@ export class AuthService {
       refreshToken: newRefreshToken.token,
       tokenType: 'Bearer',
       expiresIn: newAccessToken.expiresIn,
+    };
+  }
+
+  /**
+   * Sinh và gửi mã OTP khôi phục mật khẩu qua Email
+   * Đảm bảo an toàn không lộ thông tin email có tồn tại hay không (Anti-enumeration)
+   */
+  public async sendForgotPasswordOtp(email: string, client?: PoolClient): Promise<{ message: string }> {
+    if (!email || !email.trim()) {
+      throw new ValidationError('Địa chỉ email là bắt buộc.');
+    }
+
+    const trimmedEmail = email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      throw new ValidationError('Định dạng địa chỉ email không hợp lệ.');
+    }
+
+    const runner = client || pool;
+    const existingUser = await userRepository.findByEmail(trimmedEmail, client);
+
+    const genericSuccessMessage = 'Nếu địa chỉ email tồn tại trong hệ thống, mã xác thực OTP đã được gửi đến hộp thư của bạn (hiệu lực 5 phút).';
+
+    if (!existingUser) {
+      return { message: genericSuccessMessage };
+    }
+
+    if (existingUser.status === 'locked') {
+      throw new AccountStatusError('Tài khoản hiện đang bị khóa. Vui lòng liên hệ quản trị viên.', 'ACCOUNT_LOCKED');
+    }
+
+    const otpCode = emailService.generateOtpCode();
+    const expiresAt = new Date(Date.now() + 5 * 60 * 1000); // 5 phút
+
+    // Thu hồi các mã OTP quên mật khẩu chưa sử dụng trước đó cho email này
+    await runner.query(
+      `DELETE FROM email_verifications WHERE email = $1 AND purpose = 'forgot_password' AND is_verified = FALSE;`,
+      [trimmedEmail]
+    );
+
+    // Lưu mã OTP mới vào cơ sở dữ liệu
+    await runner.query(
+      `INSERT INTO email_verifications (email, otp_code, purpose, expires_at) VALUES ($1, $2, 'forgot_password', $3);`,
+      [trimmedEmail, otpCode, expiresAt]
+    );
+
+    // Gửi email khôi phục mật khẩu
+    const emailResult = await emailService.sendPasswordResetOtp(trimmedEmail, otpCode);
+
+    let message = genericSuccessMessage;
+    if (!emailResult.sentViaSmtp && env.NODE_ENV !== 'production') {
+      message = 'Nếu email tồn tại trong hệ thống, mã xác thực OTP đã được tạo (Chế độ phát triển Local: Mã OTP hiển thị trên Terminal máy chủ).';
+    }
+
+    return { message };
+  }
+
+  /**
+   * Xác thực mã OTP và đặt lại mật khẩu mới
+   */
+  public async resetPassword(dto: ResetPasswordRequestDto, client?: PoolClient): Promise<{ message: string }> {
+    if (!dto.email || !dto.email.trim()) {
+      throw new ValidationError('Địa chỉ email là bắt buộc.');
+    }
+    if (!dto.otpCode || dto.otpCode.trim().length !== 6) {
+      throw new ValidationError('Vui lòng cung cấp mã xác thực OTP gồm đúng 6 chữ số.');
+    }
+    if (!dto.newPassword || dto.newPassword.length < 6) {
+      throw new ValidationError('Mật khẩu mới phải có độ dài tối thiểu 6 ký tự.');
+    }
+
+    const trimmedEmail = dto.email.trim().toLowerCase();
+    const runner = client || pool;
+
+    const otpRes = await runner.query(
+      `SELECT id, otp_code, expires_at, is_verified 
+       FROM email_verifications 
+       WHERE email = $1 AND purpose = 'forgot_password'
+       ORDER BY created_at DESC 
+       LIMIT 1;`,
+      [trimmedEmail]
+    );
+
+    if (otpRes.rows.length === 0) {
+      throw new ValidationError('Không tìm thấy yêu cầu khôi phục mật khẩu cho email này. Vui lòng nhấn gửi mã OTP trước.');
+    }
+
+    const latestOtp = otpRes.rows[0];
+    if (latestOtp.is_verified) {
+      throw new ValidationError('Mã OTP này đã được sử dụng. Vui lòng yêu cầu gửi mã mới.');
+    }
+
+    if (new Date() > new Date(latestOtp.expires_at)) {
+      throw new ValidationError('Mã xác thực OTP đã hết hạn (chỉ có hiệu lực trong 5 phút). Vui lòng gửi lại mã mới.');
+    }
+
+    if (latestOtp.otp_code !== dto.otpCode.trim()) {
+      throw new ValidationError('Mã xác thực OTP không chính xác. Vui lòng kiểm tra lại.');
+    }
+
+    // Đánh dấu mã OTP đã được sử dụng
+    await runner.query(
+      `UPDATE email_verifications SET is_verified = TRUE WHERE id = $1;`,
+      [latestOtp.id]
+    );
+
+    const user = await userRepository.findByEmail(trimmedEmail, client);
+    if (!user) {
+      throw new NotFoundError('Không tìm thấy tài khoản người dùng tương ứng.');
+    }
+    if (user.status === 'locked') {
+      throw new AccountStatusError('Tài khoản hiện đang bị khóa.', 'ACCOUNT_LOCKED');
+    }
+
+    const salt = await bcrypt.genSalt(10);
+    const newPasswordHash = await bcrypt.hash(dto.newPassword, salt);
+
+    await userRepository.updatePassword(user.id, newPasswordHash, client);
+
+    return {
+      message: 'Đặt lại mật khẩu thành công. Bạn có thể đăng nhập ngay với mật khẩu mới.',
     };
   }
 

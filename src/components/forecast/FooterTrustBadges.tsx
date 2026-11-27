@@ -1,13 +1,33 @@
 import React from 'react';
 import { ShieldCheck, Zap, Headphones } from 'lucide-react';
-import { mockTrustBadges } from '../../data/mockForecastData';
+
+const TRUST_BADGES = [
+  {
+    id: 'b1',
+    title: 'Bảo mật cấp Ngân hàng',
+    description: 'Dữ liệu được mã hóa TLS 1.3 và che dấu định danh CCCD/MST theo Nghị định 13/2023/NĐ-CP.',
+    iconType: 'shield' as const,
+  },
+  {
+    id: 'b2',
+    title: 'Tính toán chuẩn xác 100%',
+    description: 'Động cơ TaxCalculatorEngine bám sát biểu thuế 7 bậc Thông tư 80/2021/TT-BTC & NQ 954/2020.',
+    iconType: 'zap' as const,
+  },
+  {
+    id: 'b3',
+    title: 'Hỗ trợ Pháp lý Thuế 24/7',
+    description: 'Trợ lý AI và đội ngũ chuyên gia tư vấn quy chuẩn quyết toán TNCN, e-Chungtu điện tử.',
+    iconType: 'headset' as const,
+  },
+];
 
 export const FooterTrustBadges: React.FC = () => {
   return (
     <footer className="space-y-6 pt-2 pb-6">
       {/* 3 Trust Badges Grid */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        {mockTrustBadges.map((badge) => {
+        {TRUST_BADGES.map((badge) => {
           return (
             <div
               key={badge.id}

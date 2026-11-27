@@ -6,6 +6,7 @@ import { DeductionSummarySidebar } from './DeductionSummarySidebar';
 import { LegalNoticeSidebar } from './LegalNoticeSidebar';
 import { Step1Footer } from './Step1Footer';
 import { DependentModal } from './Step1Modals';
+import { adminApi } from '../../services/admin.api';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTaxFiling } from '../../contexts/TaxFilingContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -77,6 +78,24 @@ export const WizardStep1Page: React.FC<WizardStep1PageProps> = ({
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingDependent, setEditingDependent] = useState<Dependent | null>(null);
+  const [dependentMonthlyRate, setDependentMonthlyRate] = useState<number>(4400000);
+
+  useEffect(() => {
+    let isMounted = true;
+    adminApi.getPublicSettings()
+      .then((res) => {
+        if (isMounted && res.success && res.data?.dependentDeductionMonthly) {
+          setDependentMonthlyRate(Number(res.data.dependentDeductionMonthly));
+        }
+      })
+      .catch((err) => {
+        console.warn('[WizardStep1Page] Không thể tải cấu hình mức giảm trừ NPT:', err);
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
 
   // Hàm sinh CCCD 12 số chuẩn Đề án 06 hợp lệ (mã tỉnh 079 + thế kỷ/năm 225 + 6 số ngẫu nhiên)
   const generateSafeCccd = (): string => {
@@ -119,11 +138,11 @@ export const WizardStep1Page: React.FC<WizardStep1PageProps> = ({
       startMonth: d.startMonth || '01/2025',
       endMonth: d.endMonth || '12/2025',
       monthsApplied: d.monthsApplied || 12,
-      monthlyDeduction: 4400000,
-      totalDeduction: d.totalDeduction || (d.monthsApplied || 12) * 4400000,
+      monthlyDeduction: d.monthlyDeduction || dependentMonthlyRate,
+      totalDeduction: d.totalDeduction || (d.monthsApplied || 12) * dependentMonthlyRate,
       commitmentChecked: true,
     }));
-  }, [apiDependents]);
+  }, [apiDependents, dependentMonthlyRate]);
 
   const totalDependentDeduction = uiDependents.reduce((sum, d) => sum + d.totalDeduction, 0);
 
@@ -267,8 +286,8 @@ export const WizardStep1Page: React.FC<WizardStep1PageProps> = ({
         startMonth: '01/2025',
         endMonth: '12/2025',
         monthsApplied: 12,
-        monthlyDeduction: 4400000,
-        totalDeduction: 52800000,
+        monthlyDeduction: dependentMonthlyRate,
+        totalDeduction: dependentMonthlyRate * 12,
         commitmentChecked: true,
       });
     } else {
@@ -306,6 +325,7 @@ export const WizardStep1Page: React.FC<WizardStep1PageProps> = ({
               {/* Section 2: Danh sách người phụ thuộc đăng ký giảm trừ */}
               <DependentListCard
                 dependents={uiDependents}
+                dependentMonthlyRate={dependentMonthlyRate}
                 onOpenAddModal={() => {
                   setEditingDependent(null);
                   setIsModalOpen(true);
@@ -328,6 +348,7 @@ export const WizardStep1Page: React.FC<WizardStep1PageProps> = ({
                 personalDeduction={132000000}
                 dependentDeduction={totalDependentDeduction}
                 dependentCount={uiDependents.length}
+                dependentMonthlyRate={dependentMonthlyRate}
               />
 
               {/* Card 2: Điều kiện & Căn cứ Pháp lý */}

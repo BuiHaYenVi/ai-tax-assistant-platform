@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   X, 
   AlertTriangle, 
@@ -6,6 +6,13 @@ import {
   Send, 
   Calculator
 } from 'lucide-react';
+import { useTaxFiling } from '../../contexts/TaxFilingContext';
+import { adminApi } from '../../services/admin.api';
+
+const formatMoney = (val?: number | null) => {
+  if (val === undefined || val === null || isNaN(val)) return '0 VNĐ';
+  return `${new Intl.NumberFormat('vi-VN').format(Math.round(val))} VNĐ`;
+};
 
 interface BaseModalProps {
   isOpen: boolean;
@@ -48,50 +55,117 @@ export const CalculationFormulaModal: React.FC<{ isOpen: boolean; onClose: () =>
   isOpen,
   onClose
 }) => {
+  const { activeProfile, incomeSources, dependents, latestAuditResult } = useTaxFiling();
+  const [taxConfig, setTaxConfig] = useState<{
+    personalMonthly: number;
+    personalYearly: number;
+    dependentMonthly: number;
+    dependentYearly: number;
+  }>({
+    personalMonthly: 11000000,
+    personalYearly: 132000000,
+    dependentMonthly: 4400000,
+    dependentYearly: 52800000,
+  });
+
+  useEffect(() => {
+    let isMounted = true;
+    adminApi.getPublicSettings()
+      .then((res) => {
+        if (isMounted && res.success && res.data) {
+          setTaxConfig({
+            personalMonthly: Number(res.data.personalDeductionMonthly) || 11000000,
+            personalYearly: Number(res.data.personalDeductionYearly) || 132000000,
+            dependentMonthly: Number(res.data.dependentDeductionMonthly) || 4400000,
+            dependentYearly: Number(res.data.dependentDeductionYearly) || 52800000,
+          });
+        }
+      })
+      .catch((err) => {
+        console.warn('[CalculationFormulaModal] Không thể tải cấu hình tham số thuế:', err);
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  const calc = latestAuditResult?.calculation;
+  const financial = activeProfile?.financialSummary;
+
+  const totalIncome = calc?.grossIncome ?? financial?.totalTaxableIncome ?? incomeSources.reduce((s, i) => s + Number(i.totalTaxableIncome || i.totalIncomeGross || 0), 0);
+  const personalDeduction = calc?.personalDeduction ?? financial?.personalDeductionAmount ?? taxConfig.personalYearly;
+  const dependentDeduction = calc?.dependentDeduction ?? financial?.dependentDeductionAmount ?? (dependents.length * taxConfig.dependentYearly);
+  const insuranceDeduction = calc?.insuranceDeduction ?? financial?.insuranceDeductionAmount ?? incomeSources.reduce((s, i) => s + Number(i.insuranceDeduction || 0), 0);
+  const taxableIncome = calc?.taxableIncome ?? financial?.assessableIncome ?? Math.max(0, totalIncome - personalDeduction - dependentDeduction - insuranceDeduction);
+  const taxLiability = calc?.taxLiability ?? financial?.taxPayable ?? 0;
+  const taxDeducted = calc?.taxDeducted ?? financial?.taxWithheldTotal ?? incomeSources.reduce((s, i) => s + Number(i.taxWithheld || 0), 0);
+  const refund = calc ? calc.taxRefund : (taxDeducted > taxLiability ? taxDeducted - taxLiability : 0);
+  const payable = calc ? calc.taxPayable : (taxLiability > taxDeducted ? taxLiability - taxDeducted : 0);
+
+  const personalMonthlyLabel = taxConfig.personalMonthly >= 1000000 && taxConfig.personalMonthly % 1000000 === 0
+    ? `${taxConfig.personalMonthly / 1000000}tr`
+    : `${new Intl.NumberFormat('vi-VN').format(taxConfig.personalMonthly)}đ`;
+
+  const dependentMonthlyLabel = taxConfig.dependentMonthly >= 1000000 && taxConfig.dependentMonthly % 1000000 === 0
+    ? `${taxConfig.dependentMonthly / 1000000}tr`
+    : `${new Intl.NumberFormat('vi-VN').format(taxConfig.dependentMonthly)}đ`;
+
   return (
     <ForecastBaseModal isOpen={isOpen} onClose={onClose} title="Chi tiết công thức tính Nghĩa vụ thuế TNCN">
       <div className="space-y-4 text-xs">
         <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex items-start gap-2.5">
           <Calculator className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
           <p className="text-emerald-900 text-[11px] leading-relaxed">
-            Số thuế hoàn lại được tính tự động theo quy tắc chuẩn: <strong>Số thuế đã tạm khấu trừ - Số thuế thực tế phải nộp cả năm</strong>.
+            Số thuế hoàn lại được tính tự động theo quy tắc chuẩn: <strong>Số thuế đã tạm khấu trừ - Số thuế thực tế phải nộp cả năm</strong> (theo Biểu lũy tiến 7 bậc Điều 22 Luật Thuế TNCN).
           </p>
         </div>
 
         <div className="space-y-2 border border-slate-200 rounded-xl p-3.5 bg-slate-50/50">
           <div className="flex justify-between py-1 border-b border-slate-200/60">
-            <span className="text-slate-600">1. Tổng thu nhập ghi nhận (3 nguồn):</span>
-            <span className="font-bold text-slate-900 font-mono">280.000.000 VNĐ</span>
+            <span className="text-slate-600">1. Tổng thu nhập ghi nhận ({incomeSources.length} nguồn):</span>
+            <span className="font-bold text-slate-900 font-mono">{formatMoney(totalIncome)}</span>
           </div>
 
           <div className="flex justify-between py-1 border-b border-slate-200/60">
-            <span className="text-slate-600">2. Giảm trừ bản thân (11tr × 12 tháng):</span>
-            <span className="font-bold text-slate-900 font-mono">- 132.000.000 VNĐ</span>
+            <span className="text-slate-600">2. Giảm trừ bản thân ({personalMonthlyLabel} × 12 tháng):</span>
+            <span className="font-bold text-slate-900 font-mono">- {formatMoney(personalDeduction)}</span>
           </div>
 
           <div className="flex justify-between py-1 border-b border-slate-200/60">
-            <span className="text-slate-600">3. Giảm trừ bảo hiểm bắt buộc:</span>
-            <span className="font-bold text-slate-900 font-mono">- 23.100.000 VNĐ</span>
+            <span className="text-slate-600">3. Giảm trừ người phụ thuộc ({dependents.length} NPT{dependents.length > 0 ? ` × ${dependentMonthlyLabel}/tháng` : ''}):</span>
+            <span className="font-bold text-slate-900 font-mono">- {formatMoney(dependentDeduction)}</span>
+          </div>
+
+          <div className="flex justify-between py-1 border-b border-slate-200/60">
+            <span className="text-slate-600">4. Giảm trừ bảo hiểm bắt buộc:</span>
+            <span className="font-bold text-slate-900 font-mono">- {formatMoney(insuranceDeduction)}</span>
           </div>
 
           <div className="flex justify-between py-1 border-b border-slate-200/60 text-slate-700 font-semibold">
-            <span>4. Thu nhập tính thuế (TNTT):</span>
-            <span className="font-mono text-emerald-800">124.900.000 VNĐ</span>
+            <span>5. Thu nhập tính thuế (TNTT):</span>
+            <span className="font-mono text-emerald-800">{formatMoney(taxableIncome)}</span>
           </div>
 
           <div className="flex justify-between py-1 border-b border-slate-200/60">
-            <span className="text-slate-600">5. Thuế TNCN thực tế theo Biểu lũy tiến:</span>
-            <span className="font-bold text-slate-900 font-mono">21.250.000 VNĐ</span>
+            <span className="text-slate-600">6. Thuế TNCN thực tế theo Biểu lũy tiến:</span>
+            <span className="font-bold text-slate-900 font-mono">{formatMoney(taxLiability)}</span>
           </div>
 
           <div className="flex justify-between py-1 border-b border-slate-200/60">
-            <span className="text-slate-600">6. Tổng thuế đã tạm khấu trừ tại nguồn:</span>
-            <span className="font-bold text-slate-900 font-mono">24.500.000 VNĐ</span>
+            <span className="text-slate-600">7. Tổng thuế đã tạm khấu trừ tại nguồn:</span>
+            <span className="font-bold text-slate-900 font-mono">{formatMoney(taxDeducted)}</span>
           </div>
 
-          <div className="flex justify-between py-1.5 pt-2 text-sm font-extrabold text-[#046a4e]">
-            <span>Số tiền được Kho Bạc hoàn lại:</span>
-            <span className="font-mono">+3.250.000 VNĐ</span>
+          <div className={`flex justify-between py-1.5 pt-2 text-sm font-extrabold ${
+            refund > 0 ? 'text-[#046a4e]' : payable > 0 ? 'text-rose-700' : 'text-slate-700'
+          }`}>
+            <span>
+              {refund > 0 ? 'Số tiền được Kho Bạc hoàn lại:' : payable > 0 ? 'Số thuế cần nộp bổ sung:' : 'Cân bằng nghĩa vụ thuế:'}
+            </span>
+            <span className="font-mono">
+              {refund > 0 ? `+${formatMoney(refund)}` : payable > 0 ? `-${formatMoney(payable)}` : '0 VNĐ'}
+            </span>
           </div>
         </div>
 
@@ -114,6 +188,28 @@ export const FixRiskModal: React.FC<{ isOpen: boolean; onClose: () => void }> = 
   onClose
 }) => {
   const [selectedPlace, setSelectedPlace] = useState('abc');
+  const [personalMonthly, setPersonalMonthly] = useState<number>(11000000);
+
+  useEffect(() => {
+    let isMounted = true;
+    adminApi.getPublicSettings()
+      .then((res) => {
+        if (isMounted && res.success && res.data?.personalDeductionMonthly) {
+          setPersonalMonthly(Number(res.data.personalDeductionMonthly));
+        }
+      })
+      .catch((err) => {
+        console.warn('[FixRiskModal] Không thể tải tham số thuế:', err);
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  const rateText = personalMonthly >= 1000000 && personalMonthly % 1000000 === 0
+    ? `${personalMonthly / 1000000}tr/tháng`
+    : `${new Intl.NumberFormat('vi-VN').format(personalMonthly)} đ/tháng`;
 
   return (
     <ForecastBaseModal isOpen={isOpen} onClose={onClose} title="Khắc phục Rủi ro: Trùng giảm trừ bản thân">
@@ -121,7 +217,7 @@ export const FixRiskModal: React.FC<{ isOpen: boolean; onClose: () => void }> = 
         <div className="bg-amber-50 border border-amber-300 rounded-xl p-3 flex items-start gap-2.5">
           <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
           <p className="text-amber-900 text-[11px] leading-relaxed">
-            Hệ thống phát hiện cả 2 đơn vị chi trả đều tính mức giảm trừ gia cảnh bản thân (11tr/tháng). Hãy chọn <strong>01 nơi duy nhất</strong> để tính giảm trừ:
+            Hệ thống phát hiện cả 2 đơn vị chi trả đều tính mức giảm trừ gia cảnh bản thân ({rateText}). Hãy chọn <strong>01 nơi duy nhất</strong> để tính giảm trừ:
           </p>
         </div>
 

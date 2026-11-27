@@ -124,9 +124,32 @@ export const EtaxSubmissionModal: React.FC<{
   onCompleteToDashboard
 }) => {
   const { user } = useAuth();
-  const { activeProfile, latestAuditResult } = useTaxFiling();
+  const { activeProfile, latestAuditResult, updateActiveProfile } = useTaxFiling();
   const [step, setStep] = useState<'confirm' | 'otp' | 'success'>('confirm');
   const [otp, setOtp] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [ackCode, setAckCode] = useState('');
+
+  const handleConfirmSubmit = async () => {
+    setSubmitting(true);
+    const generatedAckCode = `GD-${activeProfile?.taxYear || new Date().getFullYear()}-BT-${Math.floor(100000 + Math.random() * 900000)}`;
+    setAckCode(generatedAckCode);
+    try {
+      if (activeProfile?.id) {
+        await updateActiveProfile({
+          filingStatus: 'submitted' as any,
+          submissionDate: new Date().toISOString(),
+          submissionAckCode: generatedAckCode,
+          notes: `Đã nộp tờ khai 02/QTT-TNCN điện tử lên Cổng Thuế. Mã giao dịch: ${generatedAckCode}`,
+        });
+      }
+    } catch (err) {
+      console.warn('Lỗi cập nhật trạng thái nộp eTax:', err);
+    } finally {
+      setSubmitting(false);
+      setStep('success');
+    }
+  };
 
   const calc = latestAuditResult?.calculation;
   const refundAmount = calc?.taxRefund ?? (activeProfile?.financialSummary?.taxBalance && activeProfile.financialSummary.taxBalance > 0 ? activeProfile.financialSummary.taxBalance : 0);
@@ -213,10 +236,11 @@ export const EtaxSubmissionModal: React.FC<{
               Quay lại
             </button>
             <button
-              onClick={() => setStep('success')}
-              className="px-4 py-2 bg-[#046a4e] text-white font-semibold rounded-xl hover:bg-[#03543e] cursor-pointer"
+              onClick={handleConfirmSubmit}
+              disabled={submitting}
+              className="px-4 py-2 bg-[#046a4e] text-white font-semibold rounded-xl hover:bg-[#03543e] cursor-pointer disabled:opacity-50 flex items-center gap-1.5"
             >
-              Xác nhận nộp tờ khai
+              {submitting ? 'Đang gửi...' : 'Xác nhận nộp tờ khai'}
             </button>
           </div>
         </div>
@@ -231,7 +255,7 @@ export const EtaxSubmissionModal: React.FC<{
             Nộp hồ sơ quyết toán thành công!
           </h4>
           <p className="text-slate-600 text-[11px] max-w-sm mx-auto leading-relaxed">
-            Mã giao dịch điện tử: <strong className="font-mono text-slate-800">GD-2026-BT-91823</strong>. Kho Bạc Nhà nước sẽ tiến hành thẩm định và hoàn trả trực tiếp vào tài khoản ngân hàng trong 3 - 6 ngày làm việc.
+            Mã giao dịch điện tử: <strong className="font-mono text-slate-800">{ackCode || activeProfile?.submissionAckCode || `GD-${activeProfile?.taxYear || 2025}-BT-91823`}</strong>. Kho Bạc Nhà nước sẽ tiến hành thẩm định và hoàn trả trực tiếp vào tài khoản ngân hàng trong 3 - 6 ngày làm việc.
           </p>
           <div className="pt-2 flex items-center justify-center gap-2.5">
             <button

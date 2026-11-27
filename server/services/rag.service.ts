@@ -173,10 +173,17 @@ export class RagService {
       const client = this.getClient();
       // Sử dụng gemini-embedding-001 với outputDimensionality 768
       const model = client.getGenerativeModel({ model: 'gemini-embedding-001' });
-      const res = await model.embedContent({
+
+      const embedPromise = model.embedContent({
         content: { parts: [{ text }] },
         outputDimensionality: 768,
       });
+
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('Timeout generateEmbeddings (1500ms)')), 1500)
+      );
+
+      const res = await Promise.race([embedPromise, timeoutPromise]);
 
       if (res?.embedding?.values && res.embedding.values.length > 0) {
         const values = res.embedding.values;
@@ -190,8 +197,13 @@ export class RagService {
         return [...values, ...new Array(768 - values.length).fill(0)];
       }
       throw new Error('Không nhận được vector embedding từ Gemini API');
-    } catch (err: unknown) {
-      console.warn('[RagService] Lỗi khi gọi Gemini embedContent, kích hoạt cơ chế vector fallback:', err);
+    } catch (err: any) {
+      const errMsg = err?.message || String(err);
+      if (errMsg.includes('429') || errMsg.includes('quota') || errMsg.includes('ResourceExhausted')) {
+        console.warn('[RagService] API Gemini embedding chạm hạn mức (429 Quota), kích hoạt ngay vector dự phòng...');
+      } else {
+        console.warn(`[RagService] Lỗi hoặc timeout (${errMsg.slice(0, 80)}), dùng vector dự phòng...`);
+      }
       // Fallback vector 768 chiều dựa trên hash nội dung để đảm bảo không lỗi DB
       return this.createDeterministicFallbackEmbedding(text, 768);
     }
@@ -349,54 +361,69 @@ export class RagService {
 
   /**
    * 6. Tìm kiếm các chunks có độ tương đồng Cosine cao nhất cho câu hỏi (RAG Retrieval)
+   * Tối ưu độ trễ với timeout 1500ms và bỏ qua câu hỏi xã giao ngắn
    */
   public async searchSimilarChunks(
     queryText: string,
     limit: number = 3,
     client?: PoolClient
   ): Promise<Array<{ documentTitle: string; documentCode: string; content: string; similarity: number }>> {
-    if (!queryText || !queryText.trim()) return [];
+    const trimmed = (queryText || '').trim();
+    if (!trimmed || trimmed.length < 6) return [];
+
+    // Bỏ qua RAG đối với câu chào hỏi thông thường để giảm độ trễ
+    if (/^(chào|xin chào|hello|hi|bạn là ai|tôi cần giúp|help)[\s!\.]*$/i.test(trimmed)) {
+      return [];
+    }
 
     try {
-      const queryEmbedding = await this.generateEmbeddings(queryText.trim());
+      const searchOperation = async () => {
+        const queryEmbedding = await this.generateEmbeddings(trimmed);
 
-      const sql = `
-        SELECT 
-          d.title AS document_title,
-          d.code AS document_code,
-          c.content,
-          cosine_similarity(c.embedding, $1::float8[]) AS similarity
-        FROM rag_legal_chunks c
-        JOIN rag_legal_documents d ON c.document_id = d.id
-        WHERE (d.is_active = true OR d.vector_status = 'Ready')
-        ORDER BY similarity DESC
-        LIMIT $2;
-      `;
+        const sql = `
+          SELECT 
+            d.title AS document_title,
+            d.code AS document_code,
+            c.content,
+            cosine_similarity(c.embedding, $1::float8[]) AS similarity
+          FROM rag_legal_chunks c
+          JOIN rag_legal_documents d ON c.document_id = d.id
+          WHERE (d.is_active = true OR d.vector_status = 'Ready')
+          ORDER BY similarity DESC
+          LIMIT $2;
+        `;
 
-      if (client) {
-        const res = await client.query(sql, [queryEmbedding, limit]);
-        return res.rows.map((r: any) => ({
-          documentTitle: r.document_title,
-          documentCode: r.document_code,
-          content: r.content,
-          similarity: Number(r.similarity || 0),
-        }));
-      } else {
-        const poolClient = await pool.connect();
-        try {
-          const res = await poolClient.query(sql, [queryEmbedding, limit]);
+        if (client) {
+          const res = await client.query(sql, [queryEmbedding, limit]);
           return res.rows.map((r: any) => ({
             documentTitle: r.document_title,
             documentCode: r.document_code,
             content: r.content,
             similarity: Number(r.similarity || 0),
           }));
-        } finally {
-          poolClient.release();
+        } else {
+          const poolClient = await pool.connect();
+          try {
+            const res = await poolClient.query(sql, [queryEmbedding, limit]);
+            return res.rows.map((r: any) => ({
+              documentTitle: r.document_title,
+              documentCode: r.document_code,
+              content: r.content,
+              similarity: Number(r.similarity || 0),
+            }));
+          } finally {
+            poolClient.release();
+          }
         }
-      }
+      };
+
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('RAG search timeout (1500ms)')), 1500)
+      );
+
+      return await Promise.race([searchOperation(), timeoutPromise]);
     } catch (err: unknown) {
-      console.warn('[RagService] Lỗi khi truy vấn vector Cosine Similarity:', err);
+      console.warn('[RagService] Bỏ qua RAG do lỗi hoặc timeout truy vấn vector:', err);
       return [];
     }
   }

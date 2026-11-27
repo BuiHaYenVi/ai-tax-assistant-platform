@@ -5,7 +5,7 @@
 
 import { Router } from 'express';
 import { auditController } from '../controllers/audit.controller';
-import { authMiddleware } from '../middlewares/auth.middleware';
+import { authMiddleware, optionalAuthMiddleware } from '../middlewares/auth.middleware';
 import { dbSessionMiddleware } from '../middlewares/db-session.middleware';
 
 const router = Router();
@@ -17,6 +17,8 @@ const router = Router();
  */
 router.post(
   '/calculate',
+  optionalAuthMiddleware,
+  dbSessionMiddleware,
   auditController.calculate
 );
 

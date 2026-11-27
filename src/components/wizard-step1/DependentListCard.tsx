@@ -13,6 +13,7 @@ import { QuickAddDependentBar } from './QuickAddDependentBar';
 
 interface DependentListCardProps {
   dependents: Dependent[];
+  dependentMonthlyRate?: number;
   onOpenAddModal: () => void;
   onEditDependent: (dependent: Dependent) => void;
   onDeleteDependent: (id: string) => void;
@@ -23,6 +24,7 @@ interface DependentListCardProps {
 
 export const DependentListCard: React.FC<DependentListCardProps> = ({
   dependents,
+  dependentMonthlyRate = 4400000,
   onOpenAddModal,
   onEditDependent,
   onDeleteDependent,
@@ -43,7 +45,7 @@ export const DependentListCard: React.FC<DependentListCardProps> = ({
               2. Danh sách Người phụ thuộc đăng ký giảm trừ
             </h3>
             <p className="text-[11px] text-slate-500 leading-tight mt-0.5">
-              Mỗi người phụ thuộc hợp pháp được giảm trừ 4.400.000 VNĐ/tháng (52.800.000 VNĐ/năm)
+              Mỗi người phụ thuộc hợp pháp được giảm trừ {new Intl.NumberFormat('vi-VN').format(dependentMonthlyRate)} VNĐ/tháng ({new Intl.NumberFormat('vi-VN').format(dependentMonthlyRate * 12)} VNĐ/năm)
             </p>
           </div>
         </div>
@@ -63,7 +65,7 @@ export const DependentListCard: React.FC<DependentListCardProps> = ({
             Chưa có người phụ thuộc nào được ghi nhận
           </h4>
           <p className="text-xs text-slate-500 max-w-md mt-1.5 mb-5 leading-relaxed">
-            Bạn chưa đăng ký người phụ thuộc nào. Nếu có con nhỏ hoặc cha mẹ ngoài độ tuổi lao động, hãy thêm để được giảm trừ 4.400.000 đ/tháng.
+            Bạn chưa đăng ký người phụ thuộc nào. Nếu có con nhỏ hoặc cha mẹ ngoài độ tuổi lao động, hãy thêm để được giảm trừ {new Intl.NumberFormat('vi-VN').format(dependentMonthlyRate)} đ/tháng.
           </p>
           <button
             type="button"

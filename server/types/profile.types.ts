@@ -80,6 +80,8 @@ export interface UpdateTaxProfileDto {
   refundAccountHolder?: string;
   notes?: string;
   filingStatus?: TaxFilingStatus;
+  submissionDate?: string | Date;
+  submissionAckCode?: string;
 }
 
 export interface TaxProfileResponseDto {

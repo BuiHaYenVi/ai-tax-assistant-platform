@@ -36,6 +36,17 @@ export enum OcrStatus {
 }
 
 /**
+ * Thông tin cá nhân của người nộp thuế bóc tách được từ chứng từ
+ */
+export interface ExtractedTaxpayerInfo {
+  fullName?: string;
+  mst?: string;
+  cccd?: string;
+  address?: string;
+  phone?: string;
+}
+
+/**
  * Dữ liệu bóc tách được từ OCR AI
  */
 export interface ExtractedOcrData {
@@ -54,6 +65,23 @@ export interface ExtractedOcrData {
     serial?: string;
     is_valid?: boolean;
   };
+  insurance_deducted?: number;         // Bảo hiểm bắt buộc đã trích nộp (VNĐ)
+  taxable_income?: number;             // Thu nhập tính thuế sau giảm trừ (VNĐ)
+  employee_name?: string;              // Họ và tên người nộp thuế trên chứng từ
+  employee_tax_code?: string;          // Mã số thuế cá nhân người nộp thuế
+  employee_cccd?: string;              // Số CCCD/CMND người nộp thuế
+  employee_address?: string;           // Địa chỉ người nộp thuế
+  employee_phone?: string;             // Số điện thoại người nộp thuế
+  employee_tax_code_or_cccd?: string;  // MST hoặc CCCD người nộp thuế (tương thích ngược)
+  taxpayer_info?: ExtractedTaxpayerInfo; // Đối tượng thông tin cá nhân chuẩn hóa
+  is_fallback?: boolean;               // Cờ báo chế độ dự phòng fallback
+  fallback_reason?: string;            // Lý do kích hoạt fallback
+  is_duplicate?: boolean;              // Cờ cảnh báo chứng từ trùng lặp
+  duplicate_warning?: string;          // Thông điệp cảnh báo trùng lặp
+  extraction_tier?: 'pdf_text' | 'ai_vision' | 'fallback_mock'; // Tầng xử lý thành công
+  validation_warnings?: string[];      // Danh sách các cảnh báo bất thường sau kiểm tra chéo
+  low_confidence_fields?: string[];    // Danh sách các trường có độ tin cậy thấp cần rà soát
+  field_confidences?: Record<string, number>; // Điểm độ tin cậy chi tiết từng trường
 }
 
 /**
@@ -92,6 +120,20 @@ export interface UploadDocumentDto {
 }
 
 /**
+ * DTO đồng bộ có chọn lọc thông tin cá nhân của người nộp thuế vào User Profile
+ */
+export interface SyncTaxpayerProfileDto {
+  fieldsToSync: Array<'fullName' | 'mst' | 'cccd' | 'address' | 'phone'>;
+  taxpayerData: {
+    fullName?: string;
+    mst?: string;
+    cccd?: string;
+    address?: string;
+    phone?: string;
+  };
+}
+
+/**
  * DTO xác nhận số liệu sau khi đối chiếu ảnh gốc
  */
 export interface ConfirmDocumentDto {
@@ -102,6 +144,7 @@ export interface ConfirmDocumentDto {
   taxDeducted: number;
   taxYear: number;
   createIncomeSource?: boolean; // Tự động đồng bộ sang income_sources (mặc định: true)
+  syncTaxpayerProfile?: SyncTaxpayerProfileDto; // Đồng bộ có chọn lọc thông tin cá nhân
 }
 
 /**

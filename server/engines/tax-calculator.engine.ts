@@ -5,20 +5,52 @@
 
 import { TaxBracketDetail, TaxCalculationBreakdown } from '../types/audit.types';
 
-// Các tham số thuế chuẩn theo Luật Thuế TNCN & Nghị quyết 954/2020/UBTVQH14
 export const TAX_CONSTANTS = {
-  PERSONAL_DEDUCTION_MONTHLY: 11000000.0, // 11 triệu/tháng
-  PERSONAL_DEDUCTION_YEARLY: 132000000.0, // 132 triệu/năm
-  DEPENDENT_DEDUCTION_MONTHLY: 4400000.0, // 4.4 triệu/tháng
-  DEPENDENT_DEDUCTION_YEARLY: 52800000.0, // 52.8 triệu/năm
-  MAX_VOLUNTARY_PENSION_YEARLY: 12000000.0, // Tối đa 12 triệu/năm
-  EXEMPTION_THRESHOLD_UNDER_50K: 50000.0, // Miễn nộp <= 50.000đ (NĐ 126/2020)
+  PERSONAL_DEDUCTION_MONTHLY: 11000000.0,
+  PERSONAL_DEDUCTION_YEARLY: 132000000.0,
+  DEPENDENT_DEDUCTION_MONTHLY: 4400000.0,
+  DEPENDENT_DEDUCTION_YEARLY: 52800000.0,
+  MAX_VOLUNTARY_PENSION_YEARLY: 12000000.0,
+  EXEMPTION_THRESHOLD_UNDER_50K: 50000.0,
+  BASE_SALARY: 2340000.0,
+  MAX_INSURANCE_BASE_MULTIPLIER: 20.0,
+  DEFAULT_TOTAL_INSURANCE_RATE: 10.5,
 };
 
+export interface DynamicTaxBracket {
+  bracket: number;
+  min: number;
+  max: number | null;
+  rate: number;
+}
+
+export const DEFAULT_DYNAMIC_TAX_BRACKETS: DynamicTaxBracket[] = [
+  { bracket: 1, min: 0, max: 5000000, rate: 5 },
+  { bracket: 2, min: 5000000, max: 10000000, rate: 10 },
+  { bracket: 3, min: 10000000, max: 18000000, rate: 15 },
+  { bracket: 4, min: 18000000, max: 32000000, rate: 20 },
+  { bracket: 5, min: 32000000, max: 52000000, rate: 25 },
+  { bracket: 6, min: 52000000, max: 80000000, rate: 30 },
+  { bracket: 7, min: 80000000, max: null, rate: 35 },
+];
+
+export interface DynamicTaxConfig {
+  personalMonthly?: number;
+  dependentMonthly?: number;
+  maxPensionYearly?: number;
+  exemptionThreshold?: number;
+  baseSalary?: number;
+  maxInsuranceBaseMultiplier?: number;
+  totalInsuranceRate?: number;
+  withholdingThreshold?: number;
+  withholdingFlatRate?: number;
+  taxBrackets?: DynamicTaxBracket[];
+}
+
 /**
- * Ngưỡng 7 bậc lũy tiến tính theo năm (VNĐ)
+ * Định nghĩa chi tiết bậc lũy tiến tính toán nội bộ
  */
-interface BracketDefinition {
+export interface BracketDefinition {
   bracket: number;
   monthlyRange: string;
   yearlyRange: string;
@@ -28,15 +60,62 @@ interface BracketDefinition {
   quickCalcFormula: string;
 }
 
-const BRACKET_DEFINITIONS: BracketDefinition[] = [
-  { bracket: 1, monthlyRange: 'Đến 5 triệu VNĐ', yearlyRange: 'Đến 60 triệu VNĐ', min: 0, max: 60000000, rate: 5, quickCalcFormula: 'TNTT x 5%' },
-  { bracket: 2, monthlyRange: 'Trên 5 - 10 triệu VNĐ', yearlyRange: 'Trên 60 - 120 triệu VNĐ', min: 60000000, max: 120000000, rate: 10, quickCalcFormula: 'TNTT x 10% - 3 trđ' },
-  { bracket: 3, monthlyRange: 'Trên 10 - 18 triệu VNĐ', yearlyRange: 'Trên 120 - 216 triệu VNĐ', min: 120000000, max: 216000000, rate: 15, quickCalcFormula: 'TNTT x 15% - 9 trđ' },
-  { bracket: 4, monthlyRange: 'Trên 18 - 32 triệu VNĐ', yearlyRange: 'Trên 216 - 384 triệu VNĐ', min: 216000000, max: 384000000, rate: 20, quickCalcFormula: 'TNTT x 20% - 19.8 trđ' },
-  { bracket: 5, monthlyRange: 'Trên 32 - 52 triệu VNĐ', yearlyRange: 'Trên 384 - 624 triệu VNĐ', min: 384000000, max: 624000000, rate: 25, quickCalcFormula: 'TNTT x 25% - 39 trđ' },
-  { bracket: 6, monthlyRange: 'Trên 52 - 80 triệu VNĐ', yearlyRange: 'Trên 624 - 960 triệu VNĐ', min: 624000000, max: 960000000, rate: 30, quickCalcFormula: 'TNTT x 30% - 70.2 trđ' },
-  { bracket: 7, monthlyRange: 'Trên 80 triệu VNĐ', yearlyRange: 'Trên 960 triệu VNĐ', min: 960000000, max: null, rate: 35, quickCalcFormula: 'TNTT x 35% - 118.2 trđ' },
-];
+/**
+ * Định dạng chuỗi nhãn khoảng thu nhập động theo triệu đồng hoặc VNĐ
+ */
+export function formatBracketRange(min: number, max: number | null, multiplier: number = 1): string {
+  const scaledMin = min * multiplier;
+  const scaledMax = max !== null ? max * multiplier : null;
+
+  const formatM = (v: number) => {
+    const tr = v / 1000000;
+    return Number.isInteger(tr) ? `${tr} triệu VNĐ` : `${new Intl.NumberFormat('vi-VN').format(v)} VNĐ`;
+  };
+
+  if (scaledMin === 0 && scaledMax !== null) {
+    return `Đến ${formatM(scaledMax)}`;
+  }
+  if (scaledMax === null) {
+    return `Trên ${formatM(scaledMin)}`;
+  }
+  return `Trên ${formatM(scaledMin)} - ${formatM(scaledMax)}`;
+}
+
+/**
+ * Xây dựng danh sách BracketDefinition từ cấu hình động (hoặc mặc định)
+ */
+export function buildBracketDefinitions(
+  dynamicBrackets?: DynamicTaxBracket[],
+  period: 'monthly' | 'yearly' = 'yearly'
+): BracketDefinition[] {
+  const source = dynamicBrackets && dynamicBrackets.length > 0
+    ? dynamicBrackets
+    : DEFAULT_DYNAMIC_TAX_BRACKETS;
+
+  const multiplier = period === 'yearly' ? 12 : 1;
+
+  return source.map((b) => {
+    const min = b.min * multiplier;
+    const max = b.max !== null ? b.max * multiplier : null;
+    const monthlyRange = formatBracketRange(b.min, b.max, 1);
+    const yearlyRange = formatBracketRange(b.min, b.max, 12);
+    const quickCalcFormula = `TNTT x ${b.rate}%`;
+
+    return {
+      bracket: b.bracket,
+      monthlyRange,
+      yearlyRange,
+      min,
+      max,
+      rate: b.rate,
+      quickCalcFormula,
+    };
+  });
+}
+
+export const MONTHLY_BRACKET_DEFINITIONS: BracketDefinition[] = buildBracketDefinitions(DEFAULT_DYNAMIC_TAX_BRACKETS, 'monthly');
+export const YEARLY_BRACKET_DEFINITIONS: BracketDefinition[] = buildBracketDefinitions(DEFAULT_DYNAMIC_TAX_BRACKETS, 'yearly');
+export const BRACKET_DEFINITIONS = YEARLY_BRACKET_DEFINITIONS;
 
 export class TaxCalculatorEngine {
   /**
@@ -47,24 +126,51 @@ export class TaxCalculatorEngine {
   }
 
   /**
-   * Tính chi tiết từng bậc trong biểu thuế lũy tiến 7 bậc
+   * Tính chi tiết từng bậc trong biểu thuế lũy tiến (hỗ trợ cấu hình động từ tham số)
    */
-  public static calculateBrackets(taxableIncome: number): {
+  public static calculateBrackets(
+    taxableIncome: number,
+    period: 'monthly' | 'yearly' = 'yearly',
+    customBrackets?: DynamicTaxBracket[]
+  ): {
     totalTax: number;
     highestBracket: number;
     details: TaxBracketDetail[];
   } {
-    const tntt = Math.max(0, this.roundCurrency(taxableIncome));
+    const definitions = buildBracketDefinitions(customBrackets, period);
+
+    if (
+      typeof taxableIncome !== 'number' ||
+      isNaN(taxableIncome) ||
+      !isFinite(taxableIncome) ||
+      taxableIncome <= 0
+    ) {
+      return {
+        totalTax: 0,
+        highestBracket: 0,
+        details: definitions.map((def) => ({
+          bracket: def.bracket,
+          monthlyRange: def.monthlyRange,
+          yearlyRange: def.yearlyRange,
+          taxableAmountInBracket: 0,
+          rate: def.rate,
+          taxAmount: 0,
+          quickCalcFormula: def.quickCalcFormula,
+        })),
+      };
+    }
+
+    const tntt = this.roundCurrency(taxableIncome);
     let totalTax = 0;
     let highestBracket = 0;
     const details: TaxBracketDetail[] = [];
 
-    for (const def of BRACKET_DEFINITIONS) {
+    for (const def of definitions) {
       let amountInBracket = 0;
 
       if (tntt > def.min) {
         if (def.max === null) {
-          // Bậc 7: Không giới hạn trên
+          // Bậc cao nhất: Không giới hạn trên
           amountInBracket = tntt - def.min;
         } else {
           amountInBracket = Math.min(tntt, def.max) - def.min;
@@ -96,6 +202,26 @@ export class TaxCalculatorEngine {
   }
 
   /**
+   * Tính lũy tiến 7 bậc theo tháng (hỗ trợ cấu hình động)
+   */
+  public static calculateMonthlyBrackets(
+    taxableIncome: number,
+    customBrackets?: DynamicTaxBracket[]
+  ) {
+    return this.calculateBrackets(taxableIncome, 'monthly', customBrackets);
+  }
+
+  /**
+   * Tính lũy tiến 7 bậc theo năm (hỗ trợ cấu hình động)
+   */
+  public static calculateYearlyBrackets(
+    taxableIncome: number,
+    customBrackets?: DynamicTaxBracket[]
+  ) {
+    return this.calculateBrackets(taxableIncome, 'yearly', customBrackets);
+  }
+
+  /**
    * Tính toán toàn diện bảng kê nghĩa vụ thuế từ các số liệu đầu vào
    */
   public static calculate(params: {
@@ -106,22 +232,33 @@ export class TaxCalculatorEngine {
     charityDeduction?: number;
     voluntaryPensionDeduction?: number;
     taxDeducted?: number;
+    config?: DynamicTaxConfig;
   }): TaxCalculationBreakdown {
+    const personalMonthlyRate = params.config?.personalMonthly ?? TAX_CONSTANTS.PERSONAL_DEDUCTION_MONTHLY;
+    const dependentMonthlyRate = params.config?.dependentMonthly ?? TAX_CONSTANTS.DEPENDENT_DEDUCTION_MONTHLY;
+    const maxPensionRate = params.config?.maxPensionYearly ?? TAX_CONSTANTS.MAX_VOLUNTARY_PENSION_YEARLY;
+    const exemptionThreshold = params.config?.exemptionThreshold ?? TAX_CONSTANTS.EXEMPTION_THRESHOLD_UNDER_50K;
+
     const grossIncome = Math.max(0, this.roundCurrency(params.grossIncome));
     const personalMonths = params.personalDeductionMonths !== undefined ? params.personalDeductionMonths : 12;
-    const personalDeduction = this.roundCurrency(personalMonths * TAX_CONSTANTS.PERSONAL_DEDUCTION_MONTHLY);
+    const personalDeduction = this.roundCurrency(personalMonths * personalMonthlyRate);
 
     const depMonths = Math.max(0, params.dependentsTotalMonths || 0);
-    const dependentDeduction = this.roundCurrency(depMonths * TAX_CONSTANTS.DEPENDENT_DEDUCTION_MONTHLY);
+    const dependentDeduction = this.roundCurrency(depMonths * dependentMonthlyRate);
 
-    const insuranceDeduction = Math.max(0, this.roundCurrency(params.insuranceDeduction || 0));
+    const baseSalary = params.config?.baseSalary ?? TAX_CONSTANTS.BASE_SALARY;
+    const maxInsuranceMultiplier = params.config?.maxInsuranceBaseMultiplier ?? TAX_CONSTANTS.MAX_INSURANCE_BASE_MULTIPLIER;
+    const totalInsuranceRate = params.config?.totalInsuranceRate ?? TAX_CONSTANTS.DEFAULT_TOTAL_INSURANCE_RATE;
+    const maxInsuranceYearly = this.roundCurrency(baseSalary * maxInsuranceMultiplier * 12 * (totalInsuranceRate / 100));
+
+    const rawInsurance = Math.max(0, this.roundCurrency(params.insuranceDeduction || 0));
+    const insuranceDeduction = maxInsuranceYearly > 0 ? Math.min(rawInsurance, maxInsuranceYearly) : rawInsurance;
+
     const charityDeduction = Math.max(0, this.roundCurrency(params.charityDeduction || 0));
 
-    // Quỹ hưu trí tự nguyện tối đa 12.000.000 VNĐ/năm
     const rawPension = Math.max(0, this.roundCurrency(params.voluntaryPensionDeduction || 0));
-    const voluntaryPensionDeduction = Math.min(rawPension, TAX_CONSTANTS.MAX_VOLUNTARY_PENSION_YEARLY);
+    const voluntaryPensionDeduction = Math.min(rawPension, maxPensionRate);
 
-    // Tổng giảm trừ
     const totalDeductions = this.roundCurrency(
       personalDeduction +
       dependentDeduction +
@@ -130,13 +267,14 @@ export class TaxCalculatorEngine {
       voluntaryPensionDeduction
     );
 
-    // Thu nhập tính thuế (TNTT = max(0, grossIncome - totalDeductions))
     const taxableIncome = Math.max(0, this.roundCurrency(grossIncome - totalDeductions));
 
-    // Tính thuế lũy tiến từng phần
-    const { totalTax: taxLiability, highestBracket, details: bracketDetails } = this.calculateBrackets(taxableIncome);
+    const { totalTax: taxLiability, highestBracket, details: bracketDetails } = this.calculateBrackets(
+      taxableIncome,
+      'yearly',
+      params.config?.taxBrackets
+    );
 
-    // Đối soát thuế đã khấu trừ tại nguồn
     const taxDeducted = Math.max(0, this.roundCurrency(params.taxDeducted || 0));
 
     let taxRefund = 0;
@@ -147,12 +285,14 @@ export class TaxCalculatorEngine {
       taxRefund = this.roundCurrency(taxDeducted - taxLiability);
       taxPayable = 0;
     } else {
-      taxPayable = this.roundCurrency(taxLiability - taxDeducted);
+      const payableDiff = this.roundCurrency(taxLiability - taxDeducted);
       taxRefund = 0;
 
-      // Quy tắc miễn nộp nếu số thuế phát sinh <= 50.000 VNĐ
-      if (taxPayable > 0 && taxPayable <= TAX_CONSTANTS.EXEMPTION_THRESHOLD_UNDER_50K) {
+      if (payableDiff > 0 && payableDiff <= exemptionThreshold) {
         isExemptUnder50k = true;
+        taxPayable = 0;
+      } else {
+        taxPayable = payableDiff;
       }
     }
 

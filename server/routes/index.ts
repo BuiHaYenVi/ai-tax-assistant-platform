@@ -14,6 +14,7 @@ import { userRouter } from './user.routes';
 import { settingRouter } from './setting.routes';
 import { adminRouter } from './admin.routes';
 import chatRouter from './chat.routes';
+import { authRateLimiter, chatRateLimiter } from '../middlewares/rate-limit.middleware';
 import type { ApiResponse } from '../types/api.types';
 
 const router = Router();
@@ -35,8 +36,8 @@ router.get('/health', (_req: Request, res: Response) => {
   res.status(200).json(response);
 });
 
-// Gắn các nhánh router
-router.use('/auth', authRouter);
+// Gắn các nhánh router kèm Rate Limiting bảo vệ
+router.use('/auth', authRateLimiter, authRouter);
 router.use('/documents', documentRouter);
 router.use('/audit', auditRouter);
 router.use('/profiles', profileRouter);
@@ -45,6 +46,6 @@ router.use('/dependents', dependentRouter);
 router.use('/users', userRouter);
 router.use('/settings', settingRouter);
 router.use('/admin', adminRouter);
-router.use('/chat', chatRouter);
+router.use('/chat', chatRateLimiter, chatRouter);
 
 export const mainApiRouter = router;

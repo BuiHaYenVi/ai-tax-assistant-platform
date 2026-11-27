@@ -80,6 +80,22 @@ export interface AuditLogDbEntity {
   user_full_name?: string | null;
 }
 
+export interface AuditLogInsertDto {
+  id?: string;
+  profileId?: string | null;
+  userId?: string | null;
+  operator: string;
+  purpose: string;
+  actionType?: string;
+  maskedCccd: string;
+  maskedMst: string;
+  triggeredRules?: string[];
+  violationDetails?: any;
+  minimizationStatus?: string;
+  retentionExpiresAt?: Date | string;
+  clientIp?: string | null;
+}
+
 export interface AuditLogResponseDto {
   id: string;
   profileId: string | null;
@@ -102,6 +118,8 @@ export interface AuditLogQueryDto {
   page?: number;
   limit?: number;
   action?: string;
+  search?: string;
+  searchId?: string;
   startDate?: string;
   endDate?: string;
 }

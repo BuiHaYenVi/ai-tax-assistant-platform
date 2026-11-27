@@ -154,6 +154,8 @@ export class ProfileRepository {
         refund_account_holder = COALESCE($14, refund_account_holder),
         notes = COALESCE($15, notes),
         filing_status = COALESCE($16, filing_status),
+        submission_date = COALESCE($17, submission_date),
+        submission_ack_code = COALESCE($18, submission_ack_code),
         updated_at = CLOCK_TIMESTAMP()
       WHERE id = $1 AND (user_id = current_app_user_id() OR is_super_admin())
       RETURNING *;
@@ -176,6 +178,8 @@ export class ProfileRepository {
       dto.refundAccountHolder ?? null,
       dto.notes ?? null,
       dto.filingStatus ?? null,
+      dto.submissionDate ? new Date(dto.submissionDate) : null,
+      dto.submissionAckCode ?? null,
     ];
 
     const res = await client.query<TaxProfileDbEntity>(query, values);

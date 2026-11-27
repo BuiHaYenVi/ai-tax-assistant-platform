@@ -54,3 +54,34 @@ DO $$ BEGIN
     END IF;
 END $$;
 
+-- ==============================================================================
+-- HÀM TÍNH ĐỘ TƯƠNG ĐỒNG COSINE (COSINE SIMILARITY FUNCTION) CHO RAG VECTOR
+-- ==============================================================================
+CREATE OR REPLACE FUNCTION public.cosine_similarity(a double precision[], b double precision[])
+RETURNS double precision
+LANGUAGE plpgsql
+IMMUTABLE
+AS $function$
+DECLARE
+    dot float8 := 0;
+    norm_a float8 := 0;
+    norm_b float8 := 0;
+    len int;
+    i int;
+BEGIN
+    len := array_length(a, 1);
+    IF len IS NULL OR len != array_length(b, 1) THEN
+        RETURN 0;
+    END IF;
+    FOR i IN 1..len LOOP
+        dot := dot + a[i] * b[i];
+        norm_a := norm_a + a[i] * a[i];
+        norm_b := norm_b + b[i] * b[i];
+    END LOOP;
+    IF norm_a = 0 OR norm_b = 0 THEN
+        RETURN 0;
+    END IF;
+    RETURN dot / (sqrt(norm_a) * sqrt(norm_b));
+END;
+$function$;
+

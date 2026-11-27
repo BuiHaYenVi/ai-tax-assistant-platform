@@ -1,7 +1,29 @@
 import React from 'react';
 import { Bot, ChevronRight } from 'lucide-react';
-import { mockAiPrompts } from '../../data/mockForecastData';
-import type { AiPrompt } from '../../data/mockForecastData';
+
+export interface AiPrompt {
+  id: string;
+  question: string;
+  answerPreview: string;
+}
+
+const DEFAULT_AI_PROMPTS: AiPrompt[] = [
+  {
+    id: 'p1',
+    question: 'Tôi có từ 2 nguồn thu nhập thì quyết toán thế nào?',
+    answerPreview: 'Theo Luật Thuế TNCN, cá nhân có từ 2 nguồn thu nhập trở lên phải trực tiếp tự quyết toán với Cơ quan Thuế...',
+  },
+  {
+    id: 'p2',
+    question: 'Người phụ thuộc được tính giảm trừ tối đa bao nhiêu tháng?',
+    answerPreview: 'Mỗi người phụ thuộc được tính giảm trừ gia cảnh 4.400.000 VNĐ/tháng (tối đa 12 tháng/năm)...',
+  },
+  {
+    id: 'p3',
+    question: 'Cách tra cứu và lấy mã chứng từ khấu trừ thuế điện tử?',
+    answerPreview: 'Người nộp thuế có thể tra cứu mã chứng từ e-Chungtu trên ứng dụng eTax Mobile hoặc thư điện tử từ đơn vị chi trả...',
+  },
+];
 
 interface AiAssistantWidgetProps {
   onSelectPrompt?: (prompt: AiPrompt) => void;
@@ -44,7 +66,7 @@ export const AiAssistantWidget: React.FC<AiAssistantWidgetProps> = ({
 
         {/* Prompt List */}
         <div className="space-y-1.5">
-          {mockAiPrompts.map((item) => (
+          {DEFAULT_AI_PROMPTS.map((item) => (
             <button
               key={item.id}
               onClick={() => onSelectPrompt && onSelectPrompt(item)}

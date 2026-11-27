@@ -26,6 +26,20 @@ router.post('/send-register-otp', dbSessionMiddleware, authController.sendRegist
 router.post('/register', dbSessionMiddleware, authController.register);
 
 /**
+ * @route   POST /api/auth/forgot-password
+ * @desc    Gửi mã OTP qua email để khôi phục mật khẩu
+ * @access  Public
+ */
+router.post('/forgot-password', dbSessionMiddleware, authController.forgotPassword);
+
+/**
+ * @route   POST /api/auth/reset-password
+ * @desc    Xác thực mã OTP và đặt lại mật khẩu mới
+ * @access  Public
+ */
+router.post('/reset-password', dbSessionMiddleware, authController.resetPassword);
+
+/**
  * @route   POST /api/auth/login
  * @desc    Đăng nhập tài khoản và nhận Access Token + Refresh Token
  * @access  Public

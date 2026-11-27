@@ -17,6 +17,13 @@ const router = Router();
 router.post('/ask', optionalAuthMiddleware, chatController.ask);
 
 /**
+ * @route   POST /api/chat/stream
+ * @desc    Stream câu trả lời tư vấn thuế TNCN qua Server-Sent Events (SSE) theo thời gian thực
+ * @access  Optional Auth (Nếu có token -> tự động lưu DB, chưa có -> chế độ khách)
+ */
+router.post('/stream', optionalAuthMiddleware, chatController.stream);
+
+/**
  * @route   GET /api/chat/history
  * @desc    Tải lại lịch sử hội thoại gần nhất của người dùng
  * @access  Optional Auth

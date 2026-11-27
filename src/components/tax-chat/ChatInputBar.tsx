@@ -4,6 +4,7 @@ import {
   Camera, 
   Mic, 
   Send, 
+  Square,
   ShieldCheck 
 } from 'lucide-react';
 
@@ -13,6 +14,8 @@ interface ChatInputBarProps {
   onCaptureCamera?: () => void;
   onVoiceInput?: () => void;
   disabled?: boolean;
+  isStreaming?: boolean;
+  onStopStream?: () => void;
 }
 
 export const ChatInputBar: React.FC<ChatInputBarProps> = ({
@@ -20,13 +23,15 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = ({
   onAttachFile,
   onCaptureCamera,
   onVoiceInput,
-  disabled = false
+  disabled = false,
+  isStreaming = false,
+  onStopStream,
 }) => {
   const [inputText, setInputText] = useState('');
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inputText.trim() || disabled) return;
+    if (!inputText.trim()) return;
     onSendMessage(inputText.trim());
     setInputText('');
   };
@@ -91,16 +96,24 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = ({
           </button>
 
           <button
-            type="submit"
-            disabled={!inputText.trim() || disabled}
-            aria-label="Gửi tin nhắn"
+            type={isStreaming && !inputText.trim() ? 'button' : 'submit'}
+            onClick={isStreaming && !inputText.trim() ? onStopStream : undefined}
+            disabled={!isStreaming && (!inputText.trim() || disabled)}
+            aria-label={isStreaming && !inputText.trim() ? 'Dừng trả lời' : 'Gửi tin nhắn'}
+            title={isStreaming && !inputText.trim() ? 'Dừng tạo câu trả lời' : 'Gửi câu hỏi'}
             className={`w-9 h-9 rounded-xl flex items-center justify-center text-white transition-all shadow-xs cursor-pointer ${
-              inputText.trim() && !disabled
+              isStreaming && !inputText.trim()
+                ? 'bg-rose-600 hover:bg-rose-700 active:scale-95'
+                : inputText.trim() && !disabled
                 ? 'bg-[#046a4e] hover:bg-[#03543e] active:scale-95'
                 : 'bg-slate-300 cursor-not-allowed text-slate-100'
             }`}
           >
-            <Send className="w-4 h-4" />
+            {isStreaming && !inputText.trim() ? (
+              <Square className="w-3.5 h-3.5 fill-current" />
+            ) : (
+              <Send className="w-4 h-4" />
+            )}
           </button>
         </div>
       </form>

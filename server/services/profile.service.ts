@@ -131,6 +131,13 @@ export class ProfileService {
       throw new NotFoundError('Không tìm thấy hồ sơ thuế hoặc bạn không có quyền truy cập vào hồ sơ này.');
     }
 
+    const IMMUTABLE_FILING_STATUSES = ['submitted', 'accepted', 'refund_processed'];
+    if (IMMUTABLE_FILING_STATUSES.includes(existing.filing_status)) {
+      throw new ValidationError(
+        `Không thể chỉnh sửa hồ sơ thuế đang ở trạng thái '${existing.filing_status}'. Toàn bộ số liệu đã khóa bất biến (Immutable Record).`
+      );
+    }
+
     const updated = await profileRepository.update(client, profileId, dto);
     if (!updated) {
       throw new NotFoundError('Không tìm thấy hồ sơ thuế để cập nhật.');

@@ -40,7 +40,20 @@ interface ChatAreaProps {
   onCaptureCamera?: () => void;
   onVoiceInput?: () => void;
   isAiTyping?: boolean;
+  isStreaming?: boolean;
+  onStopStream?: () => void;
   isLoadingHistory?: boolean;
+}
+
+/**
+ * Kiểm tra tính hợp lệ của văn bản quy phạm pháp luật, lọc bỏ mã file kỹ thuật
+ */
+function isValidLegalReference(ref: string): boolean {
+  if (!ref || typeof ref !== 'string') return false;
+  const trimmed = ref.trim();
+  if (/^[A-Z0-9_]{3,}$/.test(trimmed)) return false;
+  if (/^(TEST|DOC|CHUNK|INTERNAL|TEMP|MOCK|FILE|LUAT_THUC_TAP)/i.test(trimmed)) return false;
+  return /^(Thông tư|Nghị quyết|Nghị định|Luật|Quyết định|Pháp lệnh)(?:[\s0-9\/\.-]|$)/i.test(trimmed);
 }
 
 /**
@@ -52,13 +65,19 @@ function extractLegalReferences(text: string): string[] {
     /Thông tư\s+\d+[\/\w\.-]*/gi,
     /Nghị quyết\s+\d+[\/\w\.-]*/gi,
     /Nghị định\s+\d+[\/\w\.-]*/gi,
-    /Luật\s+[\w\s]{2,20}(?:TNCN|QLT|\d{4})/gi,
+    /Luật\s+[\w\s]{2,30}(?:TNCN|QLT|\d{4}|\d+\/\d+[\/\w\.-]*)/gi,
+    /Quyết định\s+\d+[\/\w\.-]*/gi,
   ];
 
   for (const regex of patterns) {
     const found = text.match(regex);
     if (found) {
-      found.slice(0, 3).forEach((item) => matches.add(item.trim()));
+      found.slice(0, 3).forEach((item) => {
+        const clean = item.trim();
+        if (isValidLegalReference(clean)) {
+          matches.add(clean);
+        }
+      });
     }
   }
 
@@ -66,43 +85,62 @@ function extractLegalReferences(text: string): string[] {
     return ['Thông tư 111/2013/TT-BTC', 'Nghị quyết 954/2020/UBTVQH14', 'Nghị định 126/2020/NĐ-CP'];
   }
 
-  return Array.from(matches).slice(0, 4);
+  return Array.from(matches).filter(isValidLegalReference).slice(0, 4);
 }
 
 /**
  * Phân tích và tách khối "Kết luận & Khuyến nghị" nếu có
  */
-function parseAssistantMessage(rawText: string) {
-  let mainText = rawText;
+function parseAssistantMessage(rawText: string = '') {
+  const safeText = rawText || '';
+  let mainText = safeText;
   let conclusionText: string | null = null;
 
   const conclusionRegex = /(?:###\s*)?(?:💡\s*)?(?:Kết luận\s*(?:&|và)\s*Khuyến nghị|Lời khuyên|Gợi ý từ ThuTra)(?:[^:\n]*):?\s*([\s\S]+)$/i;
-  const match = rawText.match(conclusionRegex);
+  const match = safeText.match(conclusionRegex);
 
   if (match && match.index !== undefined && match.index > 50) {
-    mainText = rawText.slice(0, match.index).trim();
+    mainText = safeText.slice(0, match.index).trim();
     conclusionText = match[1].trim();
   }
 
-  const legalReferences = extractLegalReferences(rawText);
+  const legalReferences = extractLegalReferences(safeText);
   return { mainText, conclusionText, legalReferences };
 }
 
 /**
- * Xử lý in đậm **bold** và inline code `code`
+ * Xử lý in đậm **bold**, in nghiêng *italic*, và inline code `code`
  */
 function renderInline(text: string): React.ReactNode {
-  const parts = text.split(/(\*\*.*?\*\*|`.*?`)/g);
+  if (!text) return null;
+  const parts = text.split(/(\*\*\*[\s\S]+?\*\*\*|\*\*[\s\S]+?\*\*|\*[^\s*][^*]*?\*|_[^\s_][^_]*?_|`[^`]+?`)/g);
 
   return parts.map((part, idx) => {
-    if (part.startsWith('**') && part.endsWith('**')) {
+    if (part.startsWith('***') && part.endsWith('***') && part.length >= 6) {
+      return (
+        <strong key={idx} className="font-bold text-slate-900 italic">
+          {part.slice(3, -3)}
+        </strong>
+      );
+    }
+    if (part.startsWith('**') && part.endsWith('**') && part.length >= 4) {
       return (
         <strong key={idx} className="font-bold text-slate-900">
           {part.slice(2, -2)}
         </strong>
       );
     }
-    if (part.startsWith('`') && part.endsWith('`')) {
+    if (
+      ((part.startsWith('*') && part.endsWith('*')) || (part.startsWith('_') && part.endsWith('_'))) &&
+      part.length >= 2
+    ) {
+      return (
+        <em key={idx} className="italic text-slate-800 font-medium">
+          {part.slice(1, -1)}
+        </em>
+      );
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length >= 2) {
       return (
         <code
           key={idx}
@@ -119,17 +157,23 @@ function renderInline(text: string): React.ReactNode {
 /**
  * Component hiển thị Thẻ phân tích tư vấn pháp lý chuyên sâu
  */
-const AssistantCard: React.FC<{ text: string; timestamp: string; legalRefsOverride?: string[] }> = ({
+const AssistantCard: React.FC<{
+  text: string;
+  timestamp: string;
+  legalRefsOverride?: string[];
+  isStreaming?: boolean;
+}> = ({
   text,
   timestamp,
   legalRefsOverride,
+  isStreaming = false,
 }) => {
   const { mainText, conclusionText, legalReferences } = useMemo(
     () => parseAssistantMessage(text),
     [text]
   );
 
-  const refs = legalRefsOverride && legalRefsOverride.length > 0 ? legalRefsOverride : legalReferences;
+  const refs = (legalRefsOverride && legalRefsOverride.length > 0 ? legalRefsOverride : legalReferences).filter(isValidLegalReference);
   const lines = mainText.split('\n');
 
   return (
@@ -198,9 +242,13 @@ const AssistantCard: React.FC<{ text: string; timestamp: string; legalRefsOverri
             }
 
             // 4. Đoạn văn thường
+            const isLastLine = idx === lines.length - 1;
             return (
               <p key={idx} className="text-slate-700 leading-relaxed">
                 {renderInline(trimmed)}
+                {isStreaming && isLastLine && (
+                  <span className="inline-block w-1.5 h-3.5 bg-[#046a4e] animate-pulse ml-1 align-middle rounded-2xs" />
+                )}
               </p>
             );
           })}
@@ -248,6 +296,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   onCaptureCamera,
   onVoiceInput,
   isAiTyping = false,
+  isStreaming = false,
+  onStopStream,
   isLoadingHistory = false,
 }) => {
   const { user } = useAuth();
@@ -390,7 +440,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         )}
 
         {/* Message Thread */}
-        {messages.map((msg) => {
+        {messages.map((msg, idx) => {
           // A. User Message
           if (msg.sender === 'user') {
             return (
@@ -412,12 +462,14 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           }
 
           // B. AI Assistant Card (Live & Synchronized from PostgreSQL)
+          const isCurrentStreaming = Boolean(isStreaming && idx === messages.length - 1 && msg.sender === 'bot');
           return (
             <AssistantCard
               key={msg.id}
               text={msg.text || ''}
               timestamp={msg.timestamp}
               legalRefsOverride={msg.legalReferences}
+              isStreaming={isCurrentStreaming}
             />
           );
         })}
@@ -448,7 +500,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           onAttachFile={onAttachFile}
           onCaptureCamera={onCaptureCamera}
           onVoiceInput={onVoiceInput}
-          disabled={isAiTyping}
+          disabled={false}
+          isStreaming={isStreaming}
+          onStopStream={onStopStream}
         />
       </div>
     </div>

@@ -12,6 +12,7 @@ import type {
   LoginRequestDto,
   RegisterRequestDto,
   UpdateUserProfileDto,
+  ResetPasswordRequestDto,
 } from '../types/business.types';
 
 export interface AuthContextType {
@@ -22,6 +23,8 @@ export interface AuthContextType {
   login: (credentials: LoginRequestDto) => Promise<void>;
   register: (payload: RegisterRequestDto) => Promise<void>;
   sendRegisterOtp: (email: string) => Promise<void>;
+  forgotPassword: (email: string) => Promise<string>;
+  resetPassword: (payload: ResetPasswordRequestDto) => Promise<string>;
   logout: () => Promise<void>;
   refreshProfile: () => Promise<void>;
   refreshUser: () => Promise<void>;
@@ -250,6 +253,42 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   }, []);
 
   /**
+   * Yêu cầu gửi mã OTP khôi phục mật khẩu qua email
+   */
+  const forgotPassword = useCallback(async (email: string): Promise<string> => {
+    setIsLoading(true);
+    setError(null);
+    try {
+      const res = await authApi.forgotPassword({ email });
+      return res.message || 'Mã xác thực OTP đã được gửi đến email của bạn.';
+    } catch (err: unknown) {
+      const clientErr = ApiClientError.fromError(err);
+      setError(clientErr.message);
+      throw clientErr;
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  /**
+   * Đặt lại mật khẩu mới bằng mã OTP
+   */
+  const resetPassword = useCallback(async (payload: ResetPasswordRequestDto): Promise<string> => {
+    setIsLoading(true);
+    setError(null);
+    try {
+      const res = await authApi.resetPassword(payload);
+      return res.message || 'Đặt lại mật khẩu thành công.';
+    } catch (err: unknown) {
+      const clientErr = ApiClientError.fromError(err);
+      setError(clientErr.message);
+      throw clientErr;
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  /**
    * Xóa thông báo lỗi hiện hành
    */
   const clearError = useCallback(() => {
@@ -264,6 +303,8 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     login,
     register,
     sendRegisterOtp,
+    forgotPassword,
+    resetPassword,
     logout,
     refreshProfile,
     refreshUser: refreshProfile,
@@ -277,6 +318,8 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     login,
     register,
     sendRegisterOtp,
+    forgotPassword,
+    resetPassword,
     logout,
     refreshProfile,
     updateUserProfile,

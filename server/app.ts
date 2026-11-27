@@ -5,6 +5,7 @@
 
 import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
+import path from 'path';
 import { env } from './config/env.config';
 import { mainApiRouter } from './routes';
 import { errorMiddleware } from './middlewares/error.middleware';
@@ -45,7 +46,16 @@ app.use(
     },
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'Origin'],
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'X-Requested-With',
+      'Accept',
+      'Origin',
+      'Cache-Control',
+      'Pragma',
+      'Expires'
+    ],
     exposedHeaders: ['Content-Range', 'X-Content-Range'],
     maxAge: 86400,
   })
@@ -54,6 +64,9 @@ app.use(
 // 2. Body Parsers
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+
+// 2.1. Phục vụ tĩnh tệp tin chứng từ đã upload (phục vụ xem trước / preview)
+app.use('/storage/uploads/documents', express.static(path.resolve(process.cwd(), 'storage/uploads/documents')));
 
 // 3. Logger ghi nhận request đơn giản
 app.use((req: Request, _res: Response, next: NextFunction) => {

@@ -135,6 +135,53 @@ export class AuthController {
   }
 
   /**
+   * Endpoint: POST /api/auth/forgot-password
+   * Gửi mã OTP xác thực khôi phục mật khẩu qua email
+   * Trả về: HTTP 200 OK
+   */
+  public async forgotPassword(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const email = req.body?.email;
+      const result = await authService.sendForgotPasswordOtp(email, req.dbClient);
+
+      const response: ApiResponse = {
+        success: true,
+        statusCode: 200,
+        message: result.message,
+        data: null,
+        timestamp: new Date().toISOString(),
+      };
+
+      res.status(200).json(response);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Endpoint: POST /api/auth/reset-password
+   * Xác thực mã OTP và đặt lại mật khẩu mới
+   * Trả về: HTTP 200 OK
+   */
+  public async resetPassword(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const result = await authService.resetPassword(req.body, req.dbClient);
+
+      const response: ApiResponse = {
+        success: true,
+        statusCode: 200,
+        message: result.message,
+        data: null,
+        timestamp: new Date().toISOString(),
+      };
+
+      res.status(200).json(response);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
    * Endpoint: POST /api/auth/logout
    * Đăng xuất và thu hồi phiên làm việc
    */

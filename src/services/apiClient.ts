@@ -212,9 +212,10 @@ axiosInstance.interceptors.response.use(
 
     // 2.2. Trường hợp Quá thời gian chờ (Timeout)
     if (error && (error.code === 'ECONNABORTED' || (error.message && error.message.includes('timeout')))) {
+      const timeoutSec = Math.round((Number(error.config?.timeout) || 30000) / 1000);
       return Promise.reject(
         new ApiClientError(
-          'Yêu cầu mạng bị quá thời gian chờ (Timeout 30s). Vui lòng thử lại sau.',
+          `Yêu cầu mạng bị quá thời gian chờ (Timeout ${timeoutSec}s). Vui lòng kiểm tra dung lượng tệp hoặc thử lại sau.`,
           0,
           ApiErrorCode.TIMEOUT_ERROR,
           undefined,
@@ -282,6 +283,7 @@ export const apiClient = {
 
   /**
    * Tải lên tệp tin (Multipart FormData) kèm theo lắng nghe tiến độ upload
+   * Mặc định timeout 90 giây cho phân hệ xử lý ảnh & bóc tách AI Vision
    */
   async upload<T = unknown>(
     url: string, 
@@ -290,6 +292,7 @@ export const apiClient = {
     config?: AxiosRequestConfig
   ): Promise<ApiResponse<T>> {
     const res = await axiosInstance.post<ApiResponse<T>>(url, formData, {
+      timeout: 90000,
       ...config,
       onUploadProgress,
     });

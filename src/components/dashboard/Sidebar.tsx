@@ -34,7 +34,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onLogoClick
 }) => {
   const { user } = useAuth();
-  const { activeProfile } = useTaxFiling();
+  const { activeProfile, profilesList } = useTaxFiling();
 
   const userInitials = React.useMemo(() => {
     if (!user?.fullName) return 'TN';
@@ -101,7 +101,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'Lịch sử Quyết toán',
       icon: History,
       active: false,
-      badge: '3 kỳ',
+      badge: profilesList && profilesList.length > 0 ? `${profilesList.length} kỳ` : (activeProfile ? '1 kỳ' : null),
       hasDot: false
     }
   ];

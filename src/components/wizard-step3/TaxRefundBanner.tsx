@@ -1,11 +1,13 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   ShieldCheck, 
   Building2, 
-  Check,
-  AlertCircle,
-  HelpCircle
+  Check, 
+  AlertCircle, 
+  HelpCircle, 
+  Copy 
 } from 'lucide-react';
+import { adminApi } from '../../services/admin.api';
 import { useTaxFiling } from '../../contexts/TaxFilingContext';
 
 const formatVndMoney = (num?: number | null): string => {
@@ -13,8 +15,40 @@ const formatVndMoney = (num?: number | null): string => {
   return `${new Intl.NumberFormat('vi-VN').format(Math.round(num))} đ`;
 };
 
-export const TaxRefundBanner: React.FC = () => {
+interface TaxRefundBannerProps {
+  auditRunId?: string | null;
+}
+
+export const TaxRefundBanner: React.FC<TaxRefundBannerProps> = ({ auditRunId: propAuditRunId }) => {
   const { activeProfile, latestAuditResult } = useTaxFiling();
+  const [copied, setCopied] = useState(false);
+  const [exemptionThreshold, setExemptionThreshold] = useState<number>(50000);
+
+  useEffect(() => {
+    let isMounted = true;
+    adminApi.getPublicSettings()
+      .then((res) => {
+        if (isMounted && res.success && res.data?.exemptionThreshold) {
+          setExemptionThreshold(Number(res.data.exemptionThreshold));
+        }
+      })
+      .catch((err) => {
+        console.warn('[TaxRefundBanner] Không thể nạp ngưỡng miễn thuế:', err);
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  const effectiveAuditRunId = propAuditRunId || latestAuditResult?.auditRunId || null;
+
+  const handleCopyAuditId = () => {
+    if (!effectiveAuditRunId) return;
+    navigator.clipboard.writeText(effectiveAuditRunId);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
   const calc = latestAuditResult?.calculation;
   const financial = activeProfile?.financialSummary;
 
@@ -120,7 +154,7 @@ export const TaxRefundBanner: React.FC = () => {
 
           {calc?.isExemptUnder50k && (
             <div className="pt-1 text-[10px] text-emerald-700 font-semibold">
-              ✓ Miễn nộp thêm (số thuế ≤ 50.000 VNĐ theo NĐ 126)
+              ✓ Miễn nộp thêm (số thuế ≤ {formatVndMoney(exemptionThreshold)} theo NĐ 126)
             </div>
           )}
         </div>
@@ -160,6 +194,39 @@ export const TaxRefundBanner: React.FC = () => {
           </span>
         </div>
       </div>
+
+      {/* 4. Support Audit Code (Mã tra cứu hỗ trợ) */}
+      {effectiveAuditRunId && (
+        <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 font-mono">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="text-slate-500 font-sans font-medium text-xs">Mã tra cứu hỗ trợ:</span>
+            <span className="text-slate-800 bg-slate-100 border border-slate-200/90 px-2 py-0.5 rounded font-mono text-xs select-all">
+              {effectiveAuditRunId}
+            </span>
+            <button
+              type="button"
+              onClick={handleCopyAuditId}
+              className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-800 px-1.5 py-0.5 rounded hover:bg-slate-100 transition-colors cursor-pointer text-[11px] font-sans"
+              title="Sao chép mã tra cứu hỗ trợ"
+            >
+              {copied ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                  <span className="text-emerald-700 text-[10px] font-semibold">Đã chép</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5 text-slate-400" />
+                  <span className="text-slate-500 text-[10px]">Sao chép</span>
+                </>
+              )}
+            </button>
+          </div>
+          <span className="text-[11px] text-slate-400 font-sans italic">
+            * Cung cấp mã này cho cán bộ quản trị khi cần hỗ trợ hoặc tra cứu nhật ký audit.
+          </span>
+        </div>
+      )}
     </div>
   );
 };

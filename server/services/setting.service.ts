@@ -4,12 +4,15 @@
 // ==============================================================================
 
 import { PoolClient } from 'pg';
+import { pool } from '../config/database';
 import { settingRepository } from '../repositories/setting.repository';
 import { 
   PublicSettingsResponseDto, 
   UpdateSettingsRequestDto, 
-  UpdateSettingItemDto 
+  UpdateSettingItemDto,
+  DynamicTaxBracket
 } from '../types/setting.types';
+import { DEFAULT_DYNAMIC_TAX_BRACKETS } from '../engines/tax-calculator.engine';
 import type { UserContext } from '../types/auth.types';
 import { 
   ForbiddenError, 
@@ -17,6 +20,9 @@ import {
 } from '../errors/app-error';
 
 export class SettingService {
+  private cachedSettings: PublicSettingsResponseDto | null = null;
+  private cacheExpiresAt: number = 0;
+
   /**
    * Lấy cấu hình tham số thuế công khai và bảng kê 7 bậc lũy tiến (Public Route)
    */
@@ -34,6 +40,59 @@ export class SettingService {
       }
     }
 
+    // Nạp biểu thuế lũy tiến động từ system_settings
+    let bracketsSetting = settingsList.find((s) => s.setting_key === 'progressive_tax_brackets');
+    if (!bracketsSetting) {
+      // Dự phòng query trực tiếp nếu bản ghi chưa nằm trong danh sách active thông thường
+      try {
+        bracketsSetting = (await settingRepository.getSettingByKey(client, 'progressive_tax_brackets')) || undefined;
+      } catch (err: unknown) {
+        console.warn('[SettingService] Lỗi khi truy vấn trực tiếp progressive_tax_brackets:', err);
+      }
+    }
+
+    let dynamicTaxBrackets: DynamicTaxBracket[] = DEFAULT_DYNAMIC_TAX_BRACKETS;
+    if (bracketsSetting && bracketsSetting.json_value) {
+      try {
+        const rawJson = bracketsSetting.json_value;
+        const parsed = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          dynamicTaxBrackets = parsed.map((item: any, idx: number) => ({
+            bracket: Number(item.bracket || idx + 1),
+            min: Number(item.min || 0),
+            max: item.max !== null && item.max !== undefined && item.max !== '' ? Number(item.max) : null,
+            rate: Number(
+              item.rate !== undefined && item.rate !== null && item.rate !== ''
+                ? item.rate
+                : item.taxRate !== undefined && item.taxRate !== null && item.taxRate !== ''
+                ? item.taxRate
+                : item.tax_rate !== undefined && item.tax_rate !== null && item.tax_rate !== ''
+                ? item.tax_rate
+                : 0
+            ),
+          }));
+        }
+      } catch (err: unknown) {
+        console.warn('[SettingService] Lỗi parse json_value progressive_tax_brackets:', err);
+      }
+    }
+
+    // Đồng bộ trường taxBrackets với dynamicTaxBrackets để loại bỏ hoàn toàn Dual Source Conflict
+    const synchronizedTaxBrackets: TaxBracketDto[] = dynamicTaxBrackets.map((item) => {
+      const existing = taxBrackets.find((tb) => tb.bracketLevel === item.bracket);
+      return {
+        bracketLevel: item.bracket,
+        monthlyMin: item.min,
+        monthlyMax: item.max,
+        yearlyMin: item.min * 12,
+        yearlyMax: item.max !== null ? item.max * 12 : null,
+        taxRate: item.rate,
+        subtractionAmount: existing ? existing.subtractionAmount : 0,
+        quickCalcFormula: existing ? existing.quickCalcFormula : `TNTT x ${item.rate}%`,
+        isActive: true,
+      };
+    });
+
     return {
       personalDeductionMonthly: settingsMap.get('personal_deduction_monthly') ?? 11000000,
       personalDeductionYearly: settingsMap.get('personal_deduction_yearly') ?? 132000000,
@@ -50,8 +109,69 @@ export class SettingService {
       withholdingThreshold: settingsMap.get('withholding_threshold') ?? 2000000,
       exemptionThreshold: settingsMap.get('exemption_threshold') ?? 50000,
       maxVoluntaryPensionYearly: settingsMap.get('max_voluntary_pension_yearly') ?? 12000000,
-      taxBrackets,
+      taxBrackets: synchronizedTaxBrackets,
+      progressiveTaxBrackets: dynamicTaxBrackets,
     };
+  }
+
+  /**
+   * Lấy cấu hình tham số thuế hiện hành (tự động mở/đóng client từ pool nếu không truyền client)
+   * Có cache bộ nhớ ngắn hạn và timeout 2000ms để không bao giờ làm treo luồng chat
+   */
+  public async getCurrentTaxSettings(externalClient?: PoolClient): Promise<PublicSettingsResponseDto> {
+    if (externalClient) {
+      return this.getPublicSettings(externalClient);
+    }
+
+    if (this.cachedSettings && Date.now() < this.cacheExpiresAt) {
+      return this.cachedSettings;
+    }
+
+    let client: PoolClient | null = null;
+    try {
+      const fetchPromise = (async () => {
+        client = await pool.connect();
+        return await this.getPublicSettings(client);
+      })();
+
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('CSDL phản hồi cấu hình thuế quá chậm (2000ms timeout)')), 2000)
+      );
+
+      const result = await Promise.race([fetchPromise, timeoutPromise]);
+      this.cachedSettings = result;
+      this.cacheExpiresAt = Date.now() + 60000; // Cache 60 giây
+      return result;
+    } catch (err: unknown) {
+      console.warn('[SettingService] Lỗi kết nối CSDL lấy settings, sử dụng cấu hình mặc định:', err);
+      return {
+        personalDeductionMonthly: 11000000,
+        personalDeductionYearly: 132000000,
+        dependentDeductionMonthly: 4400000,
+        dependentDeductionYearly: 52800000,
+        baseSalary: 2340000,
+        maxInsuranceBaseMultiplier: 20,
+        insuranceRates: { social: 8.0, health: 1.5, unemployment: 1.0 },
+        withholdingFlatRate: 10.0,
+        withholdingThreshold: 2000000,
+        exemptionThreshold: 50000,
+        maxVoluntaryPensionYearly: 12000000,
+        taxBrackets: DEFAULT_DYNAMIC_TAX_BRACKETS.map((item) => ({
+          bracketLevel: item.bracket,
+          monthlyMin: item.min,
+          monthlyMax: item.max,
+          yearlyMin: item.min * 12,
+          yearlyMax: item.max !== null ? item.max * 12 : null,
+          taxRate: item.rate,
+          subtractionAmount: 0,
+          quickCalcFormula: `TNTT x ${item.rate}%`,
+          isActive: true,
+        })),
+        progressiveTaxBrackets: DEFAULT_DYNAMIC_TAX_BRACKETS,
+      };
+    } finally {
+      if (client) client.release();
+    }
   }
 
   /**
@@ -59,7 +179,7 @@ export class SettingService {
    */
   public async updateSettings(
     user: UserContext,
-    dto: UpdateSettingsRequestDto,
+    dto: UpdateSettingsRequestDto | UpdateSettingItemDto[],
     client: PoolClient
   ): Promise<{ updatedCount: number; message: string }> {
     if (user.role !== 'super_admin') {
@@ -71,31 +191,123 @@ export class SettingService {
 
     const itemsToUpdate: UpdateSettingItemDto[] = [];
 
-    if (dto.settings && Array.isArray(dto.settings) && dto.settings.length > 0) {
-      itemsToUpdate.push(...dto.settings);
-    } else if (dto.settingKey) {
-      itemsToUpdate.push({
-        key: dto.settingKey,
-        numericValue: dto.numericValue,
-        textValue: dto.textValue,
-        isActive: dto.isActive,
-      });
+    // Trường hợp 1: Client gửi trực tiếp mảng các settings [ { key, value }, ... ]
+    if (Array.isArray(dto)) {
+      itemsToUpdate.push(...dto);
     } else {
+      // Trường hợp 2: Client gửi object có trường settings: [ ... ]
+      if (dto.settings && Array.isArray(dto.settings) && dto.settings.length > 0) {
+        itemsToUpdate.push(...dto.settings);
+      }
+
+      // Trường hợp 3: Client gửi progressiveTaxBrackets: [ ... ]
+      if (dto.progressiveTaxBrackets && Array.isArray(dto.progressiveTaxBrackets)) {
+        itemsToUpdate.push({
+          key: 'progressive_tax_brackets',
+          jsonValue: dto.progressiveTaxBrackets,
+        });
+      }
+
+      // Trường hợp 4: Client gửi settingKey hoặc key đơn lẻ
+      const singleKey = dto.settingKey || dto.key;
+      if (singleKey) {
+        const rawValue = dto.jsonValue ?? dto.value ?? dto.settingValue;
+        const isNumeric = typeof dto.numericValue === 'number' || (typeof rawValue === 'number');
+        const isString = typeof dto.textValue === 'string' || (typeof rawValue === 'string');
+        const isJson = rawValue !== undefined && typeof rawValue === 'object';
+
+        itemsToUpdate.push({
+          key: singleKey,
+          numericValue: isNumeric ? (dto.numericValue ?? Number(rawValue)) : undefined,
+          textValue: isString ? (dto.textValue ?? String(rawValue)) : undefined,
+          jsonValue: isJson ? rawValue : dto.jsonValue,
+          isActive: dto.isActive,
+        });
+      }
+    }
+
+    if (itemsToUpdate.length === 0) {
       throw new ValidationError('Dữ liệu cập nhật tham số không hợp lệ. Cần cung cấp settingKey hoặc danh sách settings.');
     }
 
-    let updatedCount = 0;
+    // Deduplicate theo key để tối ưu số lần truy vấn CSDL
+    const uniqueItemsMap = new Map<string, UpdateSettingItemDto>();
     for (const item of itemsToUpdate) {
-      if (!item.key) continue;
-      const res = await settingRepository.updateSettingByKey(client, user.id, item.key, {
-        numericValue: item.numericValue,
-        textValue: item.textValue,
-        isActive: item.isActive,
-      });
-      if (res) {
-        updatedCount++;
+      const itemKey = item.key || (item as any).settingKey;
+      if (itemKey) {
+        uniqueItemsMap.set(itemKey, item);
       }
     }
+
+    let updatedCount = 0;
+    for (const item of uniqueItemsMap.values()) {
+      const itemKey = item.key || (item as any).settingKey;
+      if (!itemKey) continue;
+
+      const rawVal = item.jsonValue ?? (item as any).value ?? (item as any).settingValue;
+      const isNum = typeof item.numericValue === 'number' || typeof rawVal === 'number';
+      const isStr = typeof item.textValue === 'string' || typeof rawVal === 'string';
+      const isObject = rawVal !== undefined && typeof rawVal === 'object';
+
+      const numVal = isNum ? (item.numericValue ?? Number(rawVal)) : undefined;
+      const strVal = isStr ? (item.textValue ?? String(rawVal)) : undefined;
+      let jsonVal = isObject ? rawVal : item.jsonValue;
+
+      // Chuẩn hóa và ép kiểu Number cho trường `rate` của progressive_tax_brackets
+      if (itemKey === 'progressive_tax_brackets' && jsonVal) {
+        try {
+          const parsedArr = typeof jsonVal === 'string' ? JSON.parse(jsonVal) : jsonVal;
+          if (Array.isArray(parsedArr)) {
+            jsonVal = parsedArr.map((b: any, idx: number) => ({
+              bracket: Number(b.bracket || idx + 1),
+              min: Number(b.min || 0),
+              max: b.max !== null && b.max !== undefined && b.max !== '' ? Number(b.max) : null,
+              rate: Number(
+                b.rate !== undefined && b.rate !== null && b.rate !== ''
+                  ? b.rate
+                  : b.taxRate !== undefined && b.taxRate !== null && b.taxRate !== ''
+                  ? b.taxRate
+                  : b.tax_rate !== undefined && b.tax_rate !== null && b.tax_rate !== ''
+                  ? b.tax_rate
+                  : 0
+              ),
+            }));
+          }
+        } catch (err: unknown) {
+          console.warn('[SettingService] Lỗi chuẩn hóa mảng progressive_tax_brackets trước khi lưu:', err);
+        }
+      }
+
+      const dataToSave = {
+        numericValue: numVal,
+        textValue: strVal,
+        jsonValue: jsonVal,
+        isActive: item.isActive,
+      };
+      console.log('2. DATA_BEFORE_UPSERT:', dataToSave);
+      console.log('PAYLOAD_READY_FOR_DB:', jsonVal);
+
+      try {
+        const res = await settingRepository.updateSettingByKey(client, user.id, itemKey, dataToSave);
+        if (res) {
+          updatedCount++;
+          // Nếu cập nhật progressive_tax_brackets, đồng bộ luôn bảng quan hệ progressive_tax_brackets
+          if (itemKey === 'progressive_tax_brackets' && Array.isArray(jsonVal)) {
+            try {
+              await settingRepository.syncProgressiveTaxBracketsTable(client, jsonVal);
+            } catch (syncErr) {
+              console.warn('[SettingService] Cảnh báo đồng bộ bảng progressive_tax_brackets:', syncErr);
+            }
+          }
+        }
+      } catch (error) {
+        console.error('🔥 SERVICE_ERROR:', error);
+        throw error;
+      }
+    }
+
+    this.cachedSettings = null;
+    this.cacheExpiresAt = 0;
 
     return {
       updatedCount,

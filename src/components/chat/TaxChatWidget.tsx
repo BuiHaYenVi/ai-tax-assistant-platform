@@ -9,6 +9,7 @@ import {
   X,
   Minus,
   Send,
+  Square,
   RotateCcw,
   Sparkles,
   ShieldCheck,
@@ -35,6 +36,17 @@ const QUICK_PROMPTS = [
 ];
 
 /**
+ * Kiểm tra tính hợp lệ của văn bản quy phạm pháp luật, lọc bỏ mã file kỹ thuật
+ */
+function isValidLegalReference(ref: string): boolean {
+  if (!ref || typeof ref !== 'string') return false;
+  const trimmed = ref.trim();
+  if (/^[A-Z0-9_]{3,}$/.test(trimmed)) return false;
+  if (/^(TEST|DOC|CHUNK|INTERNAL|TEMP|MOCK|FILE|LUAT_THUC_TAP)/i.test(trimmed)) return false;
+  return /^(Thông tư|Nghị quyết|Nghị định|Luật|Quyết định|Pháp lệnh)(?:[\s0-9\/\.-]|$)/i.test(trimmed);
+}
+
+/**
  * Trích xuất các căn cứ pháp lý từ văn bản
  */
 function extractLegalReferences(text: string): string[] {
@@ -43,13 +55,19 @@ function extractLegalReferences(text: string): string[] {
     /Thông tư\s+\d+[\/\w\.-]*/gi,
     /Nghị quyết\s+\d+[\/\w\.-]*/gi,
     /Nghị định\s+\d+[\/\w\.-]*/gi,
-    /Luật\s+[\w\s]{2,20}(?:TNCN|QLT|\d{4})/gi,
+    /Luật\s+[\w\s]{2,30}(?:TNCN|QLT|\d{4}|\d+\/\d+[\/\w\.-]*)/gi,
+    /Quyết định\s+\d+[\/\w\.-]*/gi,
   ];
 
   for (const regex of patterns) {
     const found = text.match(regex);
     if (found) {
-      found.slice(0, 3).forEach((item) => matches.add(item.trim()));
+      found.slice(0, 3).forEach((item) => {
+        const clean = item.trim();
+        if (isValidLegalReference(clean)) {
+          matches.add(clean);
+        }
+      });
     }
   }
 
@@ -57,45 +75,64 @@ function extractLegalReferences(text: string): string[] {
     return ['Thông tư 111/2013/TT-BTC', 'Nghị quyết 954/2020/UBTVQH14', 'Nghị định 126/2020/NĐ-CP'];
   }
 
-  return Array.from(matches).slice(0, 4);
+  return Array.from(matches).filter(isValidLegalReference).slice(0, 4);
 }
 
 /**
  * Phân tích và tách khối "Kết luận & Khuyến nghị" nếu có
  */
-function parseAssistantMessage(rawText: string) {
-  let mainText = rawText;
+function parseAssistantMessage(rawText: string = '') {
+  const safeText = rawText || '';
+  let mainText = safeText;
   let conclusionText: string | null = null;
 
   // Tách phần Kết luận & Khuyến nghị hoặc Gợi ý nếu có
   const conclusionRegex = /(?:###\s*)?(?:💡\s*)?(?:Kết luận\s*(?:&|và)\s*Khuyến nghị|Lời khuyên|Gợi ý từ ThuTra)(?:[^:\n]*):?\s*([\s\S]+)$/i;
-  const match = rawText.match(conclusionRegex);
+  const match = safeText.match(conclusionRegex);
 
   if (match && match.index !== undefined && match.index > 50) {
-    mainText = rawText.slice(0, match.index).trim();
+    mainText = safeText.slice(0, match.index).trim();
     conclusionText = match[1].trim();
   }
 
-  const legalReferences = extractLegalReferences(rawText);
+  const legalReferences = extractLegalReferences(safeText);
 
   return { mainText, conclusionText, legalReferences };
 }
 
 /**
- * Xử lý in đậm **bold** và inline code `code`
+ * Xử lý in đậm **bold**, in nghiêng *italic*, và inline code `code`
  */
 function renderInline(text: string): React.ReactNode {
-  const parts = text.split(/(\*\*.*?\*\*|`.*?`)/g);
+  if (!text) return null;
+  const parts = text.split(/(\*\*\*[\s\S]+?\*\*\*|\*\*[\s\S]+?\*\*|\*[^\s*][^*]*?\*|_[^\s_][^_]*?_|`[^`]+?`)/g);
 
   return parts.map((part, idx) => {
-    if (part.startsWith('**') && part.endsWith('**')) {
+    if (part.startsWith('***') && part.endsWith('***') && part.length >= 6) {
+      return (
+        <strong key={idx} className="font-bold text-slate-900 italic">
+          {part.slice(3, -3)}
+        </strong>
+      );
+    }
+    if (part.startsWith('**') && part.endsWith('**') && part.length >= 4) {
       return (
         <strong key={idx} className="font-bold text-slate-900">
           {part.slice(2, -2)}
         </strong>
       );
     }
-    if (part.startsWith('`') && part.endsWith('`')) {
+    if (
+      ((part.startsWith('*') && part.endsWith('*')) || (part.startsWith('_') && part.endsWith('_'))) &&
+      part.length >= 2
+    ) {
+      return (
+        <em key={idx} className="italic text-slate-800 font-medium">
+          {part.slice(1, -1)}
+        </em>
+      );
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length >= 2) {
       return (
         <code
           key={idx}
@@ -112,7 +149,11 @@ function renderInline(text: string): React.ReactNode {
 /**
  * Component hiển thị Thẻ phân tích tư vấn pháp lý chuyên nghiệp của ThuTra
  */
-const AssistantCard: React.FC<{ text: string; timestamp: string }> = ({ text, timestamp }) => {
+const AssistantCard: React.FC<{ text: string; timestamp: string; isStreaming?: boolean }> = ({
+  text,
+  timestamp,
+  isStreaming = false,
+}) => {
   const { mainText, conclusionText, legalReferences } = useMemo(
     () => parseAssistantMessage(text),
     [text]
@@ -184,9 +225,13 @@ const AssistantCard: React.FC<{ text: string; timestamp: string }> = ({ text, ti
             }
 
             // 4. Đoạn văn thường
+            const isLastLine = idx === lines.length - 1;
             return (
               <p key={idx} className="text-slate-700">
                 {renderInline(trimmed)}
+                {isStreaming && isLastLine && (
+                  <span className="inline-block w-1.5 h-3 bg-[#046a4e] animate-pulse ml-1 align-middle rounded-2xs" />
+                )}
               </p>
             );
           })}
@@ -228,11 +273,13 @@ export const TaxChatWidget: React.FC = () => {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputText, setInputText] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [isStreaming, setIsStreaming] = useState(false);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
 
   // Khởi tạo tên viết tắt người dùng
   const userInitials = useMemo(() => {
@@ -241,6 +288,29 @@ export const TaxChatWidget: React.FC = () => {
     if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
     return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
   }, [user?.fullName]);
+
+  // Hủy luồng streaming nếu widget bị đóng hoặc component unmount
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen && isStreaming) {
+      handleStopStream();
+    }
+  }, [isOpen]);
+
+  // Dừng luồng Stream khi người dùng bấm nút Dừng
+  const handleStopStream = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setIsLoading(false);
+    setIsStreaming(false);
+  };
 
   // Tải lại lịch sử hội thoại gần nhất từ CSDL PostgreSQL khi đã đăng nhập
   useEffect(() => {
@@ -282,10 +352,18 @@ export const TaxChatWidget: React.FC = () => {
     }
   }, [isOpen]);
 
-  // Gửi tin nhắn
+  // Gửi tin nhắn thực tế qua Streaming SSE
   const handleSendMessage = async (customText?: string) => {
     const textToSend = (customText !== undefined ? customText : inputText).trim();
-    if (!textToSend || isLoading) return;
+    if (!textToSend) return;
+
+    // Hủy luồng stream trước đó nếu có tin nhắn mới
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
     setErrorMessage(null);
 
@@ -302,45 +380,118 @@ export const TaxChatWidget: React.FC = () => {
       setInputText('');
     }
     setIsLoading(true);
+    setIsStreaming(true);
+
+    const botMsgId = `bot-${Date.now()}`;
+    let streamedText = '';
+
+    const chatHistory: ChatHistoryItem[] = updatedMessages
+      .slice(0, -1)
+      .slice(-10)
+      .map((m) => ({
+        role: m.sender === 'user' ? 'user' : 'model',
+        parts: [{ text: m.text }],
+      }));
 
     try {
-      const chatHistory: ChatHistoryItem[] = updatedMessages
-        .slice(0, -1)
-        .slice(-10)
-        .map((m) => ({
-          role: m.sender === 'user' ? 'user' : 'model',
-          parts: [{ text: m.text }],
-        }));
-
-      const res = await chatApi.ask({
+      await chatApi.askStream({
         message: textToSend,
         history: chatHistory,
+        signal: controller.signal,
+        onChunk: (chunk) => {
+          streamedText += chunk;
+          setMessages((prev) => {
+            const index = prev.findIndex((m) => m.id === botMsgId);
+            if (index === -1) {
+              return [
+                ...prev,
+                {
+                  id: botMsgId,
+                  sender: 'bot',
+                  text: streamedText,
+                  timestamp: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
+                },
+              ];
+            }
+            const updated = [...prev];
+            updated[index] = { ...updated[index], text: streamedText };
+            return updated;
+          });
+        },
+        onDone: (data) => {
+          setIsLoading(false);
+          setIsStreaming(false);
+          const finalText = data.reply || streamedText;
+          setMessages((prev) => {
+            const index = prev.findIndex((m) => m.id === botMsgId);
+            if (index === -1) {
+              return [
+                ...prev,
+                {
+                  id: botMsgId,
+                  sender: 'bot',
+                  text: finalText,
+                  timestamp: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
+                },
+              ];
+            }
+            const updated = [...prev];
+            updated[index] = { ...updated[index], text: finalText };
+            return updated;
+          });
+        },
       });
-
-      if (res.success && res.data?.reply) {
-        const botReply: ChatMessage = {
-          id: `bot-${Date.now()}`,
-          sender: 'bot',
-          text: res.data.reply,
-          timestamp: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-        };
-        setMessages((prev) => [...prev, botReply]);
-      } else {
-        throw new Error(res.message || 'Không nhận được phản hồi từ máy chủ.');
-      }
     } catch (err: any) {
-      console.error('[TaxChatWidget Error]:', err);
-      const errorText =
-        err?.response?.data?.message ||
-        err?.message ||
-        'Có lỗi kết nối đến Trợ lý AI. Vui lòng kiểm tra lại mạng hoặc thử lại sau.';
-      setErrorMessage(errorText);
+      if (err?.name === 'AbortError') {
+        return;
+      }
+      console.warn('[TaxChatWidget] Stream SSE lỗi, chuyển sang fallback ask:', err);
+      try {
+        const res = await chatApi.ask({
+          message: textToSend,
+          history: chatHistory,
+        });
+
+        if (res.success && res.data?.reply) {
+          const botReply: ChatMessage = {
+            id: botMsgId,
+            sender: 'bot',
+            text: res.data.reply,
+            timestamp: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
+          };
+          setMessages((prev) => {
+            const index = prev.findIndex((m) => m.id === botMsgId);
+            if (index === -1) {
+              return [...prev, botReply];
+            }
+            const updated = [...prev];
+            updated[index] = botReply;
+            return updated;
+          });
+          return;
+        }
+      } catch (fallbackErr) {
+        console.error('[TaxChatWidget] Fallback ask lỗi:', fallbackErr);
+      }
+
+      if (!streamedText) {
+        const errorText =
+          err?.response?.data?.message ||
+          err?.message ||
+          'Có lỗi kết nối đến Trợ lý AI. Vui lòng kiểm tra lại mạng hoặc thử lại sau.';
+        setErrorMessage(errorText);
+      }
     } finally {
-      setIsLoading(false);
+      if (abortControllerRef.current === controller) {
+        setIsLoading(false);
+        setIsStreaming(false);
+        abortControllerRef.current = null;
+      }
     }
   };
 
   const handleResetChat = async () => {
+    handleStopStream();
     try {
       if (isAuthenticated) {
         await chatApi.reset();
@@ -468,7 +619,7 @@ export const TaxChatWidget: React.FC = () => {
             )}
 
             {/* Danh sách tin nhắn */}
-            {messages.map((msg) => {
+            {messages.map((msg, idx) => {
               if (msg.sender === 'user') {
                 return (
                   <div key={msg.id} className="flex flex-col items-end space-y-1">
@@ -489,11 +640,19 @@ export const TaxChatWidget: React.FC = () => {
               }
 
               // Assistant Message
-              return <AssistantCard key={msg.id} text={msg.text} timestamp={msg.timestamp} />;
+              const isCurrentStreaming = Boolean(isStreaming && idx === messages.length - 1 && msg.sender === 'bot');
+              return (
+                <AssistantCard
+                  key={msg.id}
+                  text={msg.text}
+                  timestamp={msg.timestamp}
+                  isStreaming={isCurrentStreaming}
+                />
+              );
             })}
 
-            {/* AI Typing Indicator */}
-            {isLoading && (
+            {/* AI Typing Indicator (chỉ hiện khi chưa có chunk nào về) */}
+            {isLoading && messages[messages.length - 1]?.sender !== 'bot' && (
               <div className="flex items-start gap-2.5 animate-in fade-in duration-200">
                 <div className="w-8 h-8 rounded-xl bg-[#046a4e] text-white flex items-center justify-center shrink-0 shadow-2xs">
                   <Building2 className="w-4 h-4 text-emerald-100 animate-pulse" />
@@ -544,24 +703,36 @@ export const TaxChatWidget: React.FC = () => {
                   onChange={(e) => setInputText(e.target.value)}
                   onKeyDown={handleKeyDown}
                   placeholder="Nhập câu hỏi về thuế TNCN... (Enter để gửi)"
-                  disabled={isLoading}
                   className="w-full bg-transparent text-xs sm:text-[13px] text-slate-800 placeholder-slate-400 outline-none py-1"
                 />
               </div>
 
-              {/* Send Button */}
-              <button
-                type="submit"
-                disabled={!inputText.trim() || isLoading}
-                aria-label="Gửi tin nhắn"
-                className={`w-8 h-8 rounded-xl flex items-center justify-center text-white transition-all shadow-xs cursor-pointer shrink-0 ${
-                  inputText.trim() && !isLoading
-                    ? 'bg-[#046a4e] hover:bg-[#03543e] active:scale-95'
-                    : 'bg-slate-200 cursor-not-allowed text-slate-400'
-                }`}
-              >
-                <Send className="w-3.5 h-3.5" />
-              </button>
+              {/* Send or Stop Button */}
+              {isStreaming && !inputText.trim() ? (
+                <button
+                  type="button"
+                  onClick={handleStopStream}
+                  aria-label="Dừng tạo câu trả lời"
+                  title="Dừng tạo câu trả lời"
+                  className="w-8 h-8 rounded-xl flex items-center justify-center text-white bg-rose-600 hover:bg-rose-700 active:scale-95 transition-all shadow-xs cursor-pointer shrink-0"
+                >
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={!inputText.trim()}
+                  aria-label="Gửi tin nhắn"
+                  title={isStreaming ? 'Hủy câu trả lời cũ & gửi câu hỏi mới' : 'Gửi câu hỏi'}
+                  className={`w-8 h-8 rounded-xl flex items-center justify-center text-white transition-all shadow-xs cursor-pointer shrink-0 ${
+                    inputText.trim()
+                      ? 'bg-[#046a4e] hover:bg-[#03543e] active:scale-95'
+                      : 'bg-slate-200 cursor-not-allowed text-slate-400'
+                  }`}
+                >
+                  <Send className="w-3.5 h-3.5" />
+                </button>
+              )}
             </form>
 
             {/* Disclaimer Footer */}

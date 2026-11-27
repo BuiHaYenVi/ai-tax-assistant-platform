@@ -91,15 +91,19 @@ export const TaxFilingProvider: React.FC<TaxFilingProviderProps> = ({ children }
    */
   const loadProfileSubData = useCallback(async (profileId: string) => {
     try {
-      const [incomesRes, depsRes, docsRes] = await Promise.all([
+      const [incomesRes, depsRes, docsRes, auditHistoryRes] = await Promise.all([
         taxDeclarationApi.getIncomeSources(profileId).catch(() => ({ data: [] as IncomeSourceDto[] })),
         taxDeclarationApi.getDependents(profileId).catch(() => ({ data: [] as DependentDto[] })),
         documentApi.getDocuments().catch(() => ({ data: { documents: [] as TaxDocumentDto[] } })),
+        auditApi.getAuditHistory(profileId).catch(() => ({ data: [] as AuditRunResultDto[] })),
       ]);
 
       setIncomeSources(incomesRes.data || []);
       setDependents(depsRes.data || []);
       setDocuments(docsRes.data?.documents || []);
+      if (auditHistoryRes?.data && auditHistoryRes.data.length > 0) {
+        setLatestAuditResult(auditHistoryRes.data[0]);
+      }
     } catch (err: unknown) {
       console.warn('[TaxFilingContext] Không thể tải đầy đủ dữ liệu phụ:', err);
     }
@@ -284,10 +288,11 @@ export const TaxFilingProvider: React.FC<TaxFilingProviderProps> = ({ children }
   const refreshActiveProfileData = useCallback(async (): Promise<void> => {
     if (!activeProfile) return;
     try {
-      const [profileRes, incomesRes, depsRes] = await Promise.all([
+      const [profileRes, incomesRes, depsRes, auditHistoryRes] = await Promise.all([
         profileApi.getProfileById(activeProfile.id),
         taxDeclarationApi.getIncomeSources(activeProfile.id),
         taxDeclarationApi.getDependents(activeProfile.id),
+        auditApi.getAuditHistory(activeProfile.id).catch(() => ({ data: [] as AuditRunResultDto[] })),
       ]);
 
       if (profileRes.success && profileRes.data) {
@@ -296,6 +301,9 @@ export const TaxFilingProvider: React.FC<TaxFilingProviderProps> = ({ children }
       }
       setIncomeSources(incomesRes.data || []);
       setDependents(depsRes.data || []);
+      if (auditHistoryRes?.data && auditHistoryRes.data.length > 0) {
+        setLatestAuditResult(auditHistoryRes.data[0]);
+      }
     } catch (err: unknown) {
       console.warn('[TaxFilingContext] Lỗi khi làm mới hồ sơ hiện hành:', err);
     }

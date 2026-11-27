@@ -226,6 +226,62 @@ export class DocumentRepository {
   /**
    * Tự động tìm hoặc khởi tạo Tax Profile theo năm quyết toán của người dùng
    */
+  public async findDuplicateDocument(
+    client: PoolClient,
+    userId: string,
+    params: {
+      fileHashSha256?: string | null;
+      taxCodeIssuer?: string;
+      documentNumber?: string;
+      taxYear?: number;
+    }
+  ): Promise<TaxDocumentDbEntity | null> {
+    const conditions: string[] = ['user_id = $1'];
+    const values: any[] = [userId];
+    let paramIndex = 2;
+
+    const orConditions: string[] = [];
+    if (params.fileHashSha256) {
+      orConditions.push(`file_hash_sha256 = $${paramIndex++}`);
+      values.push(params.fileHashSha256);
+    }
+
+    if (params.taxCodeIssuer && params.documentNumber && params.documentNumber.length > 2) {
+      const yearPart = params.taxYear ? `AND (ocr_extracted_payload->>'tax_year')::int = $${paramIndex++}` : '';
+      orConditions.push(`(
+        ocr_extracted_payload->>'tax_code_issuer' = $${paramIndex++} AND
+        ocr_extracted_payload->>'document_number' = $${paramIndex++}
+        ${yearPart}
+      )`);
+      if (params.taxYear) {
+        values.push(params.taxYear);
+      }
+      values.push(params.taxCodeIssuer);
+      values.push(params.documentNumber);
+    }
+
+    if (orConditions.length === 0) return null;
+
+    conditions.push(`(${orConditions.join(' OR ')})`);
+    const query = `
+      SELECT *
+      FROM tax_documents
+      WHERE ${conditions.join(' AND ')}
+      ORDER BY created_at DESC
+      LIMIT 1;
+    `;
+
+    try {
+      const result = await client.query<TaxDocumentDbEntity>(query, values);
+      return result.rows[0] || null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Tự động tìm hoặc khởi tạo Tax Profile theo năm quyết toán của người dùng
+   */
   public async ensureTaxProfile(
     client: PoolClient,
     userId: string,

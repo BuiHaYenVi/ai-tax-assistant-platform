@@ -99,6 +99,13 @@ export class IncomeService {
       throw new NotFoundError('Không tìm thấy hồ sơ thuế hoặc bạn không có quyền truy cập vào hồ sơ này.');
     }
 
+    const IMMUTABLE_FILING_STATUSES = ['submitted', 'accepted', 'refund_processed'];
+    if (IMMUTABLE_FILING_STATUSES.includes(profile.filing_status)) {
+      throw new ValidationError(
+        `Không thể thêm nguồn thu nhập cho hồ sơ thuế đã nộp hoặc tiếp nhận chính thức (trạng thái: '${profile.filing_status}'). Toàn bộ số liệu đã khóa bất biến.`
+      );
+    }
+
     const created = await incomeRepository.create(client, user.id, dto);
 
     // Kích hoạt đồng bộ số liệu tự động vào tax_profiles
@@ -136,6 +143,14 @@ export class IncomeService {
       throw new NotFoundError('Không tìm thấy nguồn thu nhập hoặc bạn không có quyền truy cập.');
     }
 
+    const profile = await profileRepository.findById(client, existing.profile_id);
+    const IMMUTABLE_FILING_STATUSES = ['submitted', 'accepted', 'refund_processed'];
+    if (profile && IMMUTABLE_FILING_STATUSES.includes(profile.filing_status)) {
+      throw new ValidationError(
+        `Không thể sửa đổi nguồn thu nhập của hồ sơ thuế đã nộp hoặc tiếp nhận chính thức (trạng thái: '${profile.filing_status}'). Toàn bộ số liệu đã khóa bất biến.`
+      );
+    }
+
     const gross = dto.totalIncomeGross !== undefined ? dto.totalIncomeGross : Number(existing.total_income_gross);
     const tax = dto.taxWithheld !== undefined ? dto.taxWithheld : Number(existing.tax_withheld);
 
@@ -165,6 +180,19 @@ export class IncomeService {
     id: string,
     client: PoolClient
   ): Promise<void> {
+    const existing = await incomeRepository.findById(client, id);
+    if (!existing) {
+      throw new NotFoundError('Không tìm thấy nguồn thu nhập hoặc bạn không có quyền truy cập.');
+    }
+
+    const profile = await profileRepository.findById(client, existing.profile_id);
+    const IMMUTABLE_FILING_STATUSES = ['submitted', 'accepted', 'refund_processed'];
+    if (profile && IMMUTABLE_FILING_STATUSES.includes(profile.filing_status)) {
+      throw new ValidationError(
+        `Không thể xóa nguồn thu nhập của hồ sơ thuế đã nộp hoặc tiếp nhận chính thức (trạng thái: '${profile.filing_status}'). Toàn bộ số liệu đã khóa bất biến.`
+      );
+    }
+
     const deleted = await incomeRepository.delete(client, id);
     if (!deleted) {
       throw new NotFoundError('Không tìm thấy nguồn thu nhập hoặc bạn không có quyền truy cập.');

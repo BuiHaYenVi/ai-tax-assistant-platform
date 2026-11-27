@@ -4,10 +4,12 @@
 // ==============================================================================
 
 import { PoolClient } from 'pg';
+import { pool } from '../config/database';
 import { 
   TaxRuleDbEntity, 
   UpdateTaxRuleDto, 
-  AuditLogDbEntity 
+  AuditLogDbEntity,
+  AuditLogInsertDto 
 } from '../types/admin.types';
 
 export class AdminRepository {
@@ -134,16 +136,24 @@ export class AdminRepository {
       page: number;
       limit: number;
       actionType?: string;
+      searchId?: string;
     }
   ): Promise<{ rows: AuditLogDbEntity[]; total: number }> {
     const offset = (options.page - 1) * options.limit;
     const params: any[] = [];
+    const conditions: string[] = [];
 
-    let whereClause = '';
     if (options.actionType) {
       params.push(options.actionType);
-      whereClause = `WHERE al.action_type = $${params.length}`;
+      conditions.push(`al.action_type = $${params.length}`);
     }
+
+    if (options.searchId && options.searchId.trim()) {
+      params.push(`%${options.searchId.trim()}%`);
+      conditions.push(`al.id::text ILIKE $${params.length}`);
+    }
+
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 
     params.push(options.limit);
     const limitParam = `$${params.length}`;
@@ -183,6 +193,53 @@ export class AdminRepository {
       rows: res.rows,
       total,
     };
+  }
+
+  /**
+   * Tạo mới một bản ghi nhật ký kiểm toán (audit_logs)
+   * Hỗ trợ truyền PoolClient để bảo đảm tính toàn vẹn Transaction (ACID)
+   */
+  public async createAuditLog(
+    data: AuditLogInsertDto,
+    client?: PoolClient
+  ): Promise<AuditLogDbEntity> {
+    const runner = client || pool;
+    const query = `
+      INSERT INTO audit_logs (
+        id,
+        profile_id,
+        user_id,
+        operator,
+        purpose,
+        action_type,
+        masked_cccd,
+        masked_mst,
+        triggered_rules,
+        violation_details,
+        minimization_status,
+        retention_expires_at,
+        client_ip
+      ) VALUES (COALESCE($1::uuid, gen_random_uuid()), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+      RETURNING *;
+    `;
+    const params = [
+      data.id || null,
+      data.profileId || null,
+      data.userId || null,
+      data.operator,
+      data.purpose,
+      data.actionType || 'RULE_EVALUATION',
+      data.maskedCccd,
+      data.maskedMst,
+      data.triggeredRules || [],
+      typeof data.violationDetails === 'object' ? JSON.stringify(data.violationDetails) : (data.violationDetails || '{}'),
+      data.minimizationStatus || 'Tuân thủ 100%',
+      data.retentionExpiresAt || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
+      data.clientIp || null,
+    ];
+
+    const res = await runner.query<AuditLogDbEntity>(query, params);
+    return res.rows[0];
   }
 }
 

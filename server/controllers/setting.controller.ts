@@ -18,6 +18,10 @@ export class SettingController {
     try {
       if (!req.dbClient) throw new Error('Database Session Client không được khởi tạo.');
 
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+
       const result = await settingService.getPublicSettings(req.dbClient);
 
       const response: ApiResponse = {
@@ -43,6 +47,8 @@ export class SettingController {
     try {
       if (!req.user) throw new UnauthorizedError('Phiên xác thực không tồn tại.');
       if (!req.dbClient) throw new Error('Database Session Client không được khởi tạo.');
+
+      console.log('1. PAYLOAD_RECEIVED:', req.body);
 
       const result = await settingService.updateSettings(req.user, req.body, req.dbClient);
 

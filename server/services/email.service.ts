@@ -6,6 +6,13 @@
 import nodemailer from 'nodemailer';
 import { env } from '../config/env.config';
 
+export interface SendEmailOtpResult {
+  success: boolean;
+  sentViaSmtp: boolean;
+  messageId?: string;
+  error?: string;
+}
+
 export class EmailService {
   private transporter: nodemailer.Transporter | null = null;
 
@@ -13,8 +20,24 @@ export class EmailService {
     this.initTransporter();
   }
 
+  public isSmtpConfigured(): boolean {
+    return !!(
+      env.SMTP.host &&
+      env.SMTP.user &&
+      env.SMTP.pass &&
+      env.SMTP.pass !== 'your_gmail_app_password_here'
+    );
+  }
+
+  public getTransporter(): nodemailer.Transporter | null {
+    if (!this.transporter && this.isSmtpConfigured()) {
+      this.initTransporter();
+    }
+    return this.transporter;
+  }
+
   public initTransporter(): void {
-    if (env.SMTP.host && env.SMTP.user) {
+    if (this.isSmtpConfigured()) {
       try {
         this.transporter = nodemailer.createTransport({
           host: env.SMTP.host,
@@ -27,6 +50,9 @@ export class EmailService {
           tls: {
             rejectUnauthorized: false,
           },
+          connectionTimeout: 8000,
+          greetingTimeout: 8000,
+          socketTimeout: 10000,
         });
       } catch (err) {
         console.warn('[EmailService]: Không thể khởi tạo SMTP Transporter:', err);
@@ -44,7 +70,7 @@ export class EmailService {
   /**
    * Gửi mã OTP xác thực đăng ký tài khoản
    */
-  public async sendRegisterOtp(toEmail: string, otpCode: string): Promise<boolean> {
+  public async sendRegisterOtp(toEmail: string, otpCode: string): Promise<SendEmailOtpResult> {
     // 1. Luôn in mã OTP ra Terminal Server trong môi trường phát triển / kiểm thử
     console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
     console.log(`[ThuTra OTP] 📬 Email: ${toEmail}`);
@@ -53,7 +79,8 @@ export class EmailService {
     console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
 
     // 2. Gửi email thực tế qua SMTP nếu được cấu hình
-    if (this.transporter) {
+    const transporter = this.getTransporter();
+    if (transporter) {
       try {
         const htmlContent = `
           <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 560px; margin: 0 auto; background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden;">
@@ -91,14 +118,75 @@ export class EmailService {
         });
 
         console.log(`[EmailService]: ✅ Đã gửi thành công email OTP tới ${toEmail} | MessageID: ${info.messageId} | Response: ${info.response}`);
-        return true;
-      } catch (err) {
-        console.warn(`[EmailService]: Không thể gửi email qua SMTP (${err instanceof Error ? err.message : err}), sử dụng mã Dev OTP trên Terminal.`);
-        return true;
+        return { success: true, sentViaSmtp: true, messageId: info.messageId };
+      } catch (err: any) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.warn(`[EmailService]: Không thể gửi email qua SMTP (${errMsg}), sử dụng mã Dev OTP trên Terminal.`);
+        return { success: true, sentViaSmtp: false, error: errMsg };
       }
     }
 
-    return true;
+    return { success: true, sentViaSmtp: false, error: 'Chưa cấu hình SMTP máy chủ' };
+  }
+
+  /**
+   * Gửi mã OTP khôi phục mật khẩu tài khoản
+   */
+  public async sendPasswordResetOtp(toEmail: string, otpCode: string): Promise<SendEmailOtpResult> {
+    console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+    console.log(`[ThuTra OTP] 📬 Khôi phục mật khẩu Email: ${toEmail}`);
+    console.log(`[ThuTra OTP] 🔑 MÃ XÁC THỰC OTP: >>> ${otpCode} <<<`);
+    console.log(`[ThuTra OTP] ⏳ Hiệu lực: 5 phút kể từ thời điểm gửi.`);
+    console.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
+
+    const transporter = this.getTransporter();
+    if (transporter) {
+      try {
+        const htmlContent = `
+          <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 560px; margin: 0 auto; background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden;">
+            <div style="background-color: #046a4e; padding: 24px; text-align: center;">
+              <h1 style="color: #ffffff; margin: 0; font-size: 22px; font-weight: 700;">ThuTra TNCN</h1>
+              <p style="color: #a7f3d0; margin: 4px 0 0; font-size: 13px;">Hệ Thống Hỗ Trợ Quyết Toán Thuế TNCN Độc Lập</p>
+            </div>
+            <div style="padding: 32px 24px; text-align: center;">
+              <h2 style="color: #0f172a; font-size: 18px; margin-top: 0; font-weight: 600;">Khôi phục mật khẩu tài khoản</h2>
+              <p style="color: #475569; font-size: 14px; line-height: 1.6; margin: 12px 0 24px;">
+                Chúng tôi nhận được yêu cầu đặt lại mật khẩu cho tài khoản của bạn tại ThuTra TNCN. Dưới đây là mã xác thực OTP của bạn:
+              </p>
+              <div style="background-color: #f0fdf4; border: 2px dashed #059669; border-radius: 12px; padding: 18px; margin: 0 auto 24px; display: inline-block;">
+                <span style="font-family: 'Courier New', monospace; font-size: 32px; font-weight: 800; letter-spacing: 8px; color: #046a4e;">
+                  ${otpCode}
+                </span>
+              </div>
+              <p style="color: #64748b; font-size: 13px; margin: 0 0 16px;">
+                Mã này có hiệu lực trong vòng <strong>5 phút</strong>. Nếu bạn không gửi yêu cầu này, vui lòng bỏ qua thư hoặc liên hệ quản trị viên để bảo vệ tài khoản.
+              </p>
+            </div>
+            <div style="background-color: #f8fafc; border-top: 1px solid #e2e8f0; padding: 16px; text-align: center;">
+              <p style="color: #94a3b8; font-size: 12px; margin: 0;">
+                Đây là email tự động từ hệ thống ThuTra TNCN. Vui lòng không trả lời thư này.
+              </p>
+            </div>
+          </div>
+        `;
+
+        const info = await transporter.sendMail({
+          from: env.SMTP.from,
+          to: toEmail,
+          subject: `[ThuTra TNCN] Mã xác thực OTP khôi phục mật khẩu: ${otpCode}`,
+          html: htmlContent,
+        });
+
+        console.log(`[EmailService]: ✅ Đã gửi thành công email OTP khôi phục mật khẩu tới ${toEmail} | MessageID: ${info.messageId}`);
+        return { success: true, sentViaSmtp: true, messageId: info.messageId };
+      } catch (err: any) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.warn(`[EmailService]: Không thể gửi email qua SMTP (${errMsg}), sử dụng mã Dev OTP trên Terminal.`);
+        return { success: true, sentViaSmtp: false, error: errMsg };
+      }
+    }
+
+    return { success: true, sentViaSmtp: false, error: 'Chưa cấu hình SMTP máy chủ' };
   }
 }
 

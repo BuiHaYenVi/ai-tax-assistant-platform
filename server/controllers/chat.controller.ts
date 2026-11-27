@@ -15,6 +15,7 @@ export class ChatController {
    * Tự động lưu trữ lịch sử vào CSDL nếu người dùng đã đăng nhập
    */
   public async ask(req: Request, res: Response, next: NextFunction): Promise<void> {
+    const startTime = Date.now();
     try {
       const { message, history } = req.body;
       const userId = req.user?.id;
@@ -23,10 +24,12 @@ export class ChatController {
         throw new BadRequestError('Vui lòng cung cấp nội dung câu hỏi.');
       }
 
+      console.log(`[ChatPerf] T0: Nhận request POST /api/chat/ask`);
       const result = await taxBotService.askAndPersist(
         userId,
         message.trim(),
-        Array.isArray(history) ? history : []
+        Array.isArray(history) ? history : [],
+        startTime
       );
 
       const response: ApiResponse<{
@@ -44,6 +47,113 @@ export class ChatController {
       res.status(200).json(response);
     } catch (error) {
       next(error);
+    }
+  }
+
+  /**
+   * Endpoint: POST /api/chat/stream
+   * Stream câu trả lời của Trợ lý AI ThuTra theo chuẩn Server-Sent Events (SSE)
+   * Tự động lưu lịch sử vào CSDL và giải phóng tài nguyên khi ngắt kết nối
+   */
+  public async stream(req: Request, res: Response, next: NextFunction): Promise<void> {
+    const startTime = Date.now();
+    try {
+      const { message, history } = req.body;
+      const userId = req.user?.id;
+
+      if (!message || typeof message !== 'string' || !message.trim()) {
+        res.status(400).json({
+          success: false,
+          statusCode: 400,
+          message: 'Vui lòng cung cấp nội dung câu hỏi.',
+        });
+        return;
+      }
+
+      // 1. Thiết lập Header chuẩn SSE và vô hiệu hóa buffering
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.setHeader('Content-Encoding', 'none');
+      res.flushHeaders?.();
+
+      let isClosed = false;
+      // Trong HTTP POST streaming, sự kiện 'close' trên request stream (IncomingMessage) 
+      // sẽ phát ngay khi request body hoàn tất upload. Ta phải lắng nghe trên response (res.on('close'))
+      // và chỉ coi là client ngắt kết nối nếu res chưa kết thúc (writableEnded === false).
+      res.on('close', () => {
+        if (!res.writableEnded) {
+          isClosed = true;
+        }
+      });
+
+      const sendEvent = (payload: any) => {
+        if (!isClosed && !res.writableEnded) {
+          res.write(`data: ${JSON.stringify(payload)}\n\n`);
+          if (typeof (res as any).flush === 'function') {
+            (res as any).flush();
+          }
+        }
+      };
+
+      console.log(`[ChatPerf] T0: Nhận request POST /api/chat/stream, thiết lập SSE headers (+${Date.now() - startTime}ms)`);
+      // Gửi event khởi tạo ngay lập tức để thông báo kết nối SSE đã sẵn sàng
+      sendEvent({ type: 'init' });
+
+      // Gửi heartbeat định kỳ 15s để giữ kết nối ổn định qua mọi proxy/trình duyệt
+      const heartbeatInterval = setInterval(() => {
+        if (!isClosed && !res.writableEnded) {
+          res.write(': keep-alive\n\n');
+        } else {
+          clearInterval(heartbeatInterval);
+        }
+      }, 15000);
+
+      try {
+        // 2. Chạy luồng Stream từ TaxBotService
+        const result = await taxBotService.askStreamAndPersist(
+          userId,
+          message.trim(),
+          Array.isArray(history) ? history : [],
+          (chunkText: string) => {
+            sendEvent({ type: 'chunk', content: chunkText });
+          },
+          () => isClosed,
+          startTime
+        );
+
+        // 3. Gửi sự kiện done chứa kết quả hoàn chỉnh và căn cứ pháp lý
+        sendEvent({
+          type: 'done',
+          reply: result.reply,
+          conversationId: result.conversationId,
+          legalReferences: result.legalReferences,
+        });
+      } finally {
+        clearInterval(heartbeatInterval);
+      }
+
+      // 4. Gửi tín hiệu kết thúc chuẩn SSE và đóng kết nối HTTP
+      if (!res.writableEnded) {
+        if (!isClosed) {
+          res.write('data: [DONE]\n\n');
+        }
+        res.end();
+      }
+    } catch (error: any) {
+      if (!res.headersSent) {
+        next(error);
+      } else if (!res.writableEnded) {
+        res.write(
+          `data: ${JSON.stringify({
+            type: 'error',
+            message: error?.message || 'Có lỗi xảy ra trong quá trình xử lý luồng stream.',
+          })}\n\n`
+        );
+        res.write('data: [DONE]\n\n');
+        res.end();
+      }
     }
   }
 

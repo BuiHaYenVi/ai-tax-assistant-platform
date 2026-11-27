@@ -22,9 +22,12 @@ import {
   X,
   Save,
   Check,
+  Copy,
   Info,
   Trash2,
-  Upload
+  Upload,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 import type {
   AdminRule,
@@ -33,13 +36,21 @@ import type {
 } from '../data/mockAdminRules';
 import {
   initialAdminRules,
-  defaultTaxParameters,
-  progressiveTaxBrackets,
-  mockMaskedAuditLogs
+  defaultTaxParameters
 } from '../data/mockAdminRules';
 import { adminApi } from '../services/admin.api';
 import type { ScreenType } from '../App';
-import type { AuditLogItemDto } from '../types/business.types';
+import type { AuditLogItemDto, DynamicTaxBracket } from '../types/business.types';
+
+const DEFAULT_DYNAMIC_TAX_BRACKETS: DynamicTaxBracket[] = [
+  { bracket: 1, min: 0, max: 5000000, rate: 5 },
+  { bracket: 2, min: 5000000, max: 10000000, rate: 10 },
+  { bracket: 3, min: 10000000, max: 18000000, rate: 15 },
+  { bracket: 4, min: 18000000, max: 32000000, rate: 20 },
+  { bracket: 5, min: 32000000, max: 52000000, rate: 25 },
+  { bracket: 6, min: 52000000, max: 80000000, rate: 30 },
+  { bracket: 7, min: 80000000, max: null, rate: 35 },
+];
 
 interface AdminPageProps {
   onNavigate?: (screen: ScreenType) => void;
@@ -77,6 +88,8 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
 
   // 4. Dynamic Tax Parameters State
   const [taxParams, setTaxParams] = useState<TaxParametersConfig>(defaultTaxParameters);
+  const [bracketsConfig, setBracketsConfig] = useState<DynamicTaxBracket[]>(DEFAULT_DYNAMIC_TAX_BRACKETS);
+  const [isSavingBrackets, setIsSavingBrackets] = useState<boolean>(false);
   const [simulatedMonthlyIncome, setSimulatedMonthlyIncome] = useState<number>(35000000); // 35 triệu/tháng
   const [simulatedDependents, setSimulatedDependents] = useState<number>(1);
 
@@ -86,6 +99,121 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
   const [blockRawExport, setBlockRawExport] = useState<boolean>(true);
   const [immutableAuditLog, setImmutableAuditLog] = useState<boolean>(true);
   const [serverAuditLogs, setServerAuditLogs] = useState<AuditLogItemDto[]>([]);
+  const [copiedLogId, setCopiedLogId] = useState<string | null>(null);
+  const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
+  const [searchTerm, setSearchTerm] = useState<string>('');
+  const [debouncedSearch, setDebouncedSearch] = useState<string>('');
+  const [isLoadingLogs, setIsLoadingLogs] = useState<boolean>(false);
+
+  // Hook debounce tra cứu Mã phiên / Log ID (400ms)
+  useEffect(() => {
+    const handler = setTimeout(() => {
+      setDebouncedSearch(searchTerm.trim());
+    }, 400);
+    return () => clearTimeout(handler);
+  }, [searchTerm]);
+
+  // Hàm tải dữ liệu Audit Logs kèm tham số tìm kiếm search
+  const fetchAuditLogs = async (search?: string) => {
+    setIsLoadingLogs(true);
+    try {
+      const targetSearch = search !== undefined ? search : debouncedSearch;
+      const res = await adminApi.getAuditLogs({
+        limit: 20,
+        ...(targetSearch ? { search: targetSearch } : {}),
+      });
+      if (res.data?.items) {
+        setServerAuditLogs(res.data.items);
+      }
+    } catch (err: unknown) {
+      console.warn('Lỗi khi nạp audit logs từ backend:', err);
+    } finally {
+      setIsLoadingLogs(false);
+    }
+  };
+
+  // Kích hoạt nạp lại log khi debouncedSearch thay đổi
+  useEffect(() => {
+    fetchAuditLogs(debouncedSearch);
+  }, [debouncedSearch]);
+
+  const toggleRow = (logId: string) => {
+    setExpandedLogId((prev) => (prev === logId ? null : logId));
+  };
+
+  // Helper hàm chuẩn hóa và bóc tách violation_details từ DB
+  const parseViolationDetails = (details: any) => {
+    if (!details) {
+      return { items: [] as Array<{ rule?: string; ruleName?: string; message: string; severity?: string; status?: string }> };
+    }
+
+    let parsed = details;
+    if (typeof details === 'string') {
+      try {
+        parsed = JSON.parse(details);
+      } catch {
+        return { items: [{ message: details }] };
+      }
+    }
+
+    if (!parsed || (typeof parsed === 'object' && Object.keys(parsed).length === 0)) {
+      return { items: [] as Array<{ rule?: string; ruleName?: string; message: string; severity?: string; status?: string }> };
+    }
+
+    // Trường hợp là mảng: [{ rule, message }, ...]
+    if (Array.isArray(parsed)) {
+      const items = parsed.map((item: any) => ({
+        rule: item?.rule || item?.ruleCode || item?.code || '',
+        ruleName: item?.ruleName || item?.ruleTitle || '',
+        message: item?.message || item?.description || (typeof item === 'string' ? item : JSON.stringify(item)),
+        severity: item?.severity,
+        status: item?.status,
+      }));
+      return { items };
+    }
+
+    // Trường hợp là object chứa mảng findings / violations / details
+    const rawList = parsed.findings || parsed.violations || parsed.details;
+    let items: Array<{ rule?: string; ruleName?: string; message: string; severity?: string; status?: string }> = [];
+
+    if (Array.isArray(rawList)) {
+      items = rawList.map((item: any) => ({
+        rule: item?.rule || item?.ruleCode || item?.code || '',
+        ruleName: item?.ruleName || item?.ruleTitle || '',
+        message: item?.message || item?.description || (typeof item === 'string' ? item : JSON.stringify(item)),
+        severity: item?.severity,
+        status: item?.status,
+      }));
+    } else {
+      // Trường hợp key dạng quy tắc (R01, R02...) hoặc thuộc tính tự do
+      for (const [key, val] of Object.entries(parsed)) {
+        if (/^R\d+/i.test(key)) {
+          if (typeof val === 'string') {
+            items.push({ rule: key, message: val });
+          } else if (val && typeof val === 'object') {
+            const v = val as any;
+            items.push({
+              rule: key,
+              ruleName: v.ruleName || v.ruleTitle,
+              message: v.message || v.description || JSON.stringify(v),
+              severity: v.severity,
+              status: v.status,
+            });
+          }
+        }
+      }
+    }
+
+    const summary = {
+      overallStatus: parsed.overallStatus,
+      rulesScanned: parsed.rulesScanned,
+      rulesFailed: parsed.rulesFailed,
+      rulesWarning: parsed.rulesWarning,
+      taxBalance: parsed.taxBalance,
+    };
+
+    return { summary, items };
+  };
 
   // 6. RAG Knowledge & Legal Documents State
   const [legalDocuments, setLegalDocuments] = useState<any[]>([]);
@@ -179,28 +307,48 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
 
       try {
         const settingsRes = await adminApi.getPublicSettings();
-        if (isMounted && settingsRes.data) {
+        const settingsData = settingsRes?.data || (settingsRes as any);
+        if (isMounted && settingsData) {
           setTaxParams(prev => ({
             ...prev,
-            personalDeductionMonthly: settingsRes.data.personalDeductionMonthly || prev.personalDeductionMonthly,
-            personalDeductionYearly: settingsRes.data.personalDeductionYearly || prev.personalDeductionYearly,
-            dependentDeductionMonthly: settingsRes.data.dependentDeductionMonthly || prev.dependentDeductionMonthly,
-            dependentDeductionYearly: settingsRes.data.dependentDeductionYearly || prev.dependentDeductionYearly,
-            baseSalary: settingsRes.data.baseSalary || prev.baseSalary,
+            personalDeductionMonthly: settingsData.personalDeductionMonthly || prev.personalDeductionMonthly,
+            personalDeductionYearly: settingsData.personalDeductionYearly || prev.personalDeductionYearly,
+            dependentDeductionMonthly: settingsData.dependentDeductionMonthly || prev.dependentDeductionMonthly,
+            dependentDeductionYearly: settingsData.dependentDeductionYearly || prev.dependentDeductionYearly,
+            baseSalary: settingsData.baseSalary || prev.baseSalary,
           }));
+
+          const rawBrackets = settingsData.progressiveTaxBrackets 
+            || (settingsData as any)?.data?.progressiveTaxBrackets
+            || (settingsData.taxBrackets ? settingsData.taxBrackets.map((tb: any) => ({
+                bracket: tb.bracketLevel,
+                min: tb.monthlyMin,
+                max: tb.monthlyMax,
+                rate: tb.taxRate,
+              })) : null);
+          const loadedBrackets = rawBrackets;
+          if (loadedBrackets && Array.isArray(loadedBrackets) && loadedBrackets.length > 0) {
+            const formatted = loadedBrackets.map((b: any, idx: number) => ({
+              bracket: idx + 1,
+              min: Number(b.min || 0),
+              max: b.max !== null && b.max !== undefined && b.max !== '' ? Number(b.max) : null,
+              rate: Number(
+                b.rate !== undefined && b.rate !== null && b.rate !== ''
+                  ? b.rate
+                  : b.taxRate !== undefined && b.taxRate !== null && b.taxRate !== ''
+                  ? b.taxRate
+                  : b.tax_rate !== undefined && b.tax_rate !== null && b.tax_rate !== ''
+                  ? b.tax_rate
+                  : 0
+              ),
+            }));
+            setBracketsConfig(formatted);
+          }
         }
       } catch (err: unknown) {
         console.warn('Lỗi khi nạp settings:', err);
       }
 
-      try {
-        const auditRes = await adminApi.getAuditLogs({ limit: 20 });
-        if (isMounted && auditRes.data?.items) {
-          setServerAuditLogs(auditRes.data.items);
-        }
-      } catch (err: unknown) {
-        console.warn('Lỗi khi nạp audit logs từ backend:', err);
-      }
 
       try {
         const ragRes = await adminApi.getRagDocuments();
@@ -430,29 +578,25 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
     }
   };
 
-  // Calculate simulated tax with dynamic parameters
+  // Calculate simulated tax with dynamic parameters and dynamic brackets
   const simulatedTax = useMemo(() => {
     const personal = taxParams.personalDeductionMonthly;
     const dependents = taxParams.dependentDeductionMonthly * simulatedDependents;
-    const insurance = simulatedMonthlyIncome * (taxParams.socialInsuranceRate + taxParams.healthInsuranceRate + taxParams.unemploymentInsuranceRate) / 100;
+    const insuranceBase = Math.min(simulatedMonthlyIncome, taxParams.baseSalary * 20);
+    const insurance = insuranceBase * (taxParams.socialInsuranceRate + taxParams.healthInsuranceRate + taxParams.unemploymentInsuranceRate) / 100;
     const taxableIncome = Math.max(0, simulatedMonthlyIncome - personal - dependents - insurance);
 
-    // Calculate with progressive 7 brackets
+    // Calculate with dynamic progressive brackets
     let tax = 0;
-    if (taxableIncome <= 5000000) {
-      tax = taxableIncome * 0.05;
-    } else if (taxableIncome <= 10000000) {
-      tax = taxableIncome * 0.1 - 250000;
-    } else if (taxableIncome <= 18000000) {
-      tax = taxableIncome * 0.15 - 750000;
-    } else if (taxableIncome <= 32000000) {
-      tax = taxableIncome * 0.2 - 1650000;
-    } else if (taxableIncome <= 52000000) {
-      tax = taxableIncome * 0.25 - 3250000;
-    } else if (taxableIncome <= 80000000) {
-      tax = taxableIncome * 0.3 - 5850000;
-    } else {
-      tax = taxableIncome * 0.35 - 9850000;
+    for (const b of bracketsConfig) {
+      if (taxableIncome > b.min) {
+        const amountInBracket = b.max !== null 
+          ? Math.min(taxableIncome, b.max) - b.min
+          : taxableIncome - b.min;
+        if (amountInBracket > 0) {
+          tax += (amountInBracket * b.rate) / 100;
+        }
+      }
     }
 
     return {
@@ -462,7 +606,190 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
       personal,
       dependents
     };
-  }, [simulatedMonthlyIncome, simulatedDependents, taxParams]);
+  }, [simulatedMonthlyIncome, simulatedDependents, taxParams, bracketsConfig]);
+
+  const handleBracketChange = (index: number, field: 'min' | 'max' | 'rate', value: number | null) => {
+    setBracketsConfig((prev) => {
+      const updated = prev.map((item, i) => {
+        if (i !== index) return { ...item };
+        if (field === 'rate') {
+          const numRate = value !== null && !isNaN(Number(value)) ? Number(value) : 0;
+          return { ...item, rate: numRate };
+        }
+        return { ...item, [field]: value };
+      });
+
+      // Quy tắc Sync Xuôi: Nếu sửa Max của Bậc K (K < length - 1) -> Tự động cập nhật Min của Bậc K+1
+      if (field === 'max' && value !== null && index < updated.length - 1) {
+        updated[index + 1] = {
+          ...updated[index + 1],
+          min: value,
+        };
+      }
+
+      // Quy tắc Sync Ngược: Nếu sửa Min của Bậc K (K > 0) -> Tự động cập nhật Max của Bậc K-1
+      if (field === 'min' && value !== null && index > 0) {
+        updated[index - 1] = {
+          ...updated[index - 1],
+          max: value,
+        };
+      }
+
+      // Đảm bảo bậc 1 luôn có min = 0 và bậc cuối luôn có max = null
+      if (updated.length > 0) {
+        updated[0].min = 0;
+        updated[updated.length - 1].max = null;
+      }
+
+      return updated;
+    });
+  };
+
+  const handleAddBracket = () => {
+    setBracketsConfig((prev) => {
+      const len = prev.length;
+      if (len === 0) {
+        return [{ bracket: 1, min: 0, max: null, rate: 5 }];
+      }
+
+      const lastBracket = prev[len - 1];
+      const prevStep = len > 1 && prev[len - 2].max !== null
+        ? Math.max(5000000, lastBracket.min - prev[len - 2].min)
+        : 10000000;
+
+      const newMaxForPrev = lastBracket.min + prevStep;
+      const newRate = Math.min(100, (lastBracket.rate || 0) + 5);
+
+      const updated = [...prev];
+      updated[len - 1] = {
+        ...lastBracket,
+        max: newMaxForPrev,
+      };
+
+      updated.push({
+        bracket: len + 1,
+        min: newMaxForPrev,
+        max: null,
+        rate: newRate,
+      });
+
+      return updated.map((b, idx) => ({ ...b, bracket: idx + 1 }));
+    });
+  };
+
+  const handleRemoveBracket = (index: number) => {
+    if (index === 0) return; // Không xóa bậc 1
+
+    setBracketsConfig((prev) => {
+      if (prev.length <= 1) return prev;
+
+      const filtered = prev.filter((_, i) => i !== index);
+
+      // Nếu xóa bậc cuối cùng, bậc áp chót trở thành bậc cuối -> max = null
+      if (index >= filtered.length) {
+        filtered[filtered.length - 1].max = null;
+      } else {
+        // Nếu xóa bậc ở giữa, nối bậc tiếp theo với max của bậc trước
+        filtered[index].min = filtered[index - 1].max ?? filtered[index].min;
+      }
+
+      filtered[0].min = 0;
+      filtered[filtered.length - 1].max = null;
+
+      return filtered.map((b, idx) => ({ ...b, bracket: idx + 1 }));
+    });
+  };
+
+  const handleSaveBrackets = async () => {
+    console.log('BRACKETS_CONFIG_TO_SAVE:', bracketsConfig);
+    setIsSavingBrackets(true);
+    try {
+      const cleanBrackets: DynamicTaxBracket[] = bracketsConfig.map((item, idx) => ({
+        bracket: idx + 1,
+        min: Number(item.min || 0),
+        max: item.max !== null && item.max !== undefined && !isNaN(Number(item.max)) ? Number(item.max) : null,
+        rate: item.rate !== undefined && item.rate !== null && !isNaN(Number(item.rate)) ? Number(item.rate) : 0,
+      }));
+
+      const payload = {
+        settingKey: 'progressive_tax_brackets',
+        jsonValue: cleanBrackets,
+        settings: [
+          {
+            key: 'progressive_tax_brackets',
+            jsonValue: cleanBrackets,
+          },
+        ],
+        progressiveTaxBrackets: cleanBrackets,
+      };
+
+      console.log('PAYLOAD_SENT_TO_API', payload);
+      await adminApi.updateSettings(payload);
+      showToast('🎉 Đã lưu và cập nhật Biểu thuế lũy tiến động thành công trên toàn hệ thống!');
+
+      // Tải lại ngay lập tức từ CSDL để kiểm chứng và đồng bộ State
+      try {
+        const refreshed = await adminApi.getPublicSettings();
+        const refreshedData = refreshed?.data || (refreshed as any);
+        const refreshedBrackets = refreshedData?.progressiveTaxBrackets 
+          || (refreshedData as any)?.data?.progressiveTaxBrackets
+          || (refreshedData?.taxBrackets ? refreshedData.taxBrackets.map((tb: any) => ({
+              bracket: tb.bracketLevel,
+              min: tb.monthlyMin,
+              max: tb.monthlyMax,
+              rate: tb.taxRate,
+            })) : null);
+        if (refreshedBrackets && Array.isArray(refreshedBrackets) && refreshedBrackets.length > 0) {
+          const formatted = refreshedBrackets.map((b: any, idx: number) => ({
+            bracket: idx + 1,
+            min: Number(b.min || 0),
+            max: b.max !== null && b.max !== undefined && b.max !== '' ? Number(b.max) : null,
+            rate: Number(
+              b.rate !== undefined && b.rate !== null && b.rate !== ''
+                ? b.rate
+                : b.taxRate !== undefined && b.taxRate !== null && b.taxRate !== ''
+                ? b.taxRate
+                : b.tax_rate !== undefined && b.tax_rate !== null && b.tax_rate !== ''
+                ? b.tax_rate
+                : 0
+            ),
+          }));
+          setBracketsConfig(formatted);
+        }
+      } catch (refreshErr) {
+        console.warn('Lỗi khi tải lại settings sau khi lưu:', refreshErr);
+      }
+    } catch (err: unknown) {
+      console.warn('Lỗi khi lưu biểu thuế:', err);
+      showToast('Không thể lưu biểu thuế lũy tiến. Vui lòng kiểm tra quyền Super Admin.');
+    } finally {
+      setIsSavingBrackets(false);
+    }
+  };
+
+  const handleSaveTaxParams = async () => {
+    try {
+      await adminApi.updateSettings({
+        settings: [
+          { key: 'personal_deduction_monthly', numericValue: taxParams.personalDeductionMonthly },
+          { key: 'personal_deduction_yearly', numericValue: taxParams.personalDeductionYearly },
+          { key: 'dependent_deduction_monthly', numericValue: taxParams.dependentDeductionMonthly },
+          { key: 'dependent_deduction_yearly', numericValue: taxParams.dependentDeductionYearly },
+          { key: 'base_salary', numericValue: taxParams.baseSalary },
+          { key: 'exemption_threshold', numericValue: taxParams.exemptionThreshold },
+          { key: 'social_insurance_rate', numericValue: taxParams.socialInsuranceRate },
+          { key: 'health_insurance_rate', numericValue: taxParams.healthInsuranceRate },
+          { key: 'unemployment_insurance_rate', numericValue: taxParams.unemploymentInsuranceRate },
+          { key: 'withholding_threshold', numericValue: taxParams.withholdingThreshold },
+          { key: 'withholding_flat_rate', numericValue: taxParams.withholdingFlatRate }
+        ]
+      });
+      showToast('Đã lưu và áp dụng toàn diện tham số thuế mới trên toàn hệ thống!');
+    } catch (err: unknown) {
+      console.warn('Lỗi khi lưu tham số thuế:', err);
+      showToast('Không thể lưu tham số thuế. Vui lòng kiểm tra quyền Super Admin.');
+    }
+  };
 
   return (
     <div className="space-y-6 pb-12">
@@ -1211,7 +1538,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
 
               <button
                 type="button"
-                onClick={() => showToast('Đã lưu và áp dụng tham số thuế mới trên toàn hệ thống!')}
+                onClick={handleSaveTaxParams}
                 className="bg-[#046a4e] hover:bg-[#03543e] text-white text-xs font-bold px-5 py-2.5 rounded-xl shadow-xs flex items-center gap-2 cursor-pointer"
               >
                 <Save className="w-4 h-4 text-emerald-200" />
@@ -1220,46 +1547,201 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
             </div>
           </div>
 
-          {/* Biểu thuế luỹ tiến từng phần 7 bậc */}
-          <div className="bg-white border border-slate-200/90 rounded-2xl p-6 shadow-2xs">
-            <h3 className="text-sm font-bold text-slate-900 mb-3">
-              Biểu thuế Luỹ tiến Từng phần 7 Bậc (Áp dụng cho thu nhập từ Tiền lương, Tiền công)
-            </h3>
+          {/* Card Quản lý Biểu thuế Lũy tiến Từng phần Động */}
+          <div className="bg-white border border-slate-200/90 rounded-2xl p-6 shadow-2xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 tracking-tight flex items-center gap-2">
+                  <SlidersHorizontal className="w-4 h-4 text-[#046a4e]" />
+                  <span>Quản lý Biểu thuế Lũy tiến ({bracketsConfig.length} Bậc Động)</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Tùy chỉnh số lượng bậc, đồng bộ 2 chiều Cận dưới (Min) & Cận trên (Max), và Thuế suất (%). Áp dụng tức thì cho Engine tính thuế và Sandbox.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleAddBracket}
+                  className="bg-emerald-50 hover:bg-emerald-100 text-[#046a4e] border border-emerald-300 text-xs font-bold px-3 py-1.5 rounded-xl flex items-center gap-1.5 cursor-pointer transition-all shadow-2xs"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Thêm bậc thuế</span>
+                </button>
+                <span className="bg-slate-100 text-slate-600 text-xs font-mono font-bold px-2.5 py-1 rounded-lg shrink-0">
+                  {bracketsConfig.length} Bậc
+                </span>
+              </div>
+            </div>
+
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs border-collapse">
                 <thead>
-                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold">
-                    <th className="py-2.5 px-4 w-16 text-center">Bậc</th>
-                    <th className="py-2.5 px-4">Thu nhập tính thuế / Tháng</th>
-                    <th className="py-2.5 px-4">Thu nhập tính thuế / Năm</th>
-                    <th className="py-2.5 px-4 text-center">Thuế suất</th>
-                    <th className="py-2.5 px-4">Công thức tính nhanh</th>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase text-[10px]">
+                    <th className="py-2.5 px-3 w-14 text-center">Bậc</th>
+                    <th className="py-2.5 px-3 w-40">Cận dưới (Min)</th>
+                    <th className="py-2.5 px-3 w-44">Cận trên (Max)</th>
+                    <th className="py-2.5 px-3 text-center w-24">Thuế suất (%)</th>
+                    <th className="py-2.5 px-3">Khoảng thu nhập / Tháng</th>
+                    <th className="py-2.5 px-3">Quy đổi / Năm (x12)</th>
+                    <th className="py-2.5 px-3 text-center w-14">Xóa</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {progressiveTaxBrackets.map((item) => (
-                    <tr key={item.bracket} className="hover:bg-slate-50/60">
-                      <td className="py-2.5 px-4 font-bold text-center text-slate-700">
-                        Bậc {item.bracket}
-                      </td>
-                      <td className="py-2.5 px-4 font-medium text-slate-900">
-                        {item.monthlyRange}
-                      </td>
-                      <td className="py-2.5 px-4 text-slate-500 font-mono">
-                        {item.yearlyRange}
-                      </td>
-                      <td className="py-2.5 px-4 text-center">
-                        <span className="font-bold text-[#046a4e] bg-emerald-50 px-2 py-0.5 rounded-md">
-                          {item.rate}%
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-4 text-slate-600 font-mono text-[11px]">
-                        {item.quickCalcFormula}
-                      </td>
-                    </tr>
-                  ))}
+                  {bracketsConfig.map((item, idx) => {
+                    const isFirst = idx === 0;
+                    const isLast = idx === bracketsConfig.length - 1;
+                    const monthlyRangeText = item.min === 0 
+                      ? `Đến ${(item.max || 0) / 1000000} triệu VNĐ`
+                      : item.max === null
+                      ? `Trên ${item.min / 1000000} triệu VNĐ`
+                      : `Trên ${item.min / 1000000} - ${item.max / 1000000} triệu VNĐ`;
+                    const yearlyRangeText = item.min === 0
+                      ? `Đến ${((item.max || 0) * 12) / 1000000} triệu VNĐ`
+                      : item.max === null
+                      ? `Trên ${(item.min * 12) / 1000000} triệu VNĐ`
+                      : `Trên ${(item.min * 12) / 1000000} - ${((item.max || 0) * 12) / 1000000} triệu VNĐ`;
+
+                    return (
+                      <tr key={item.bracket} className="hover:bg-slate-50/70 transition-colors">
+                        <td className="py-2.5 px-3 font-bold text-center text-slate-700 bg-slate-50/50">
+                          Bậc {item.bracket}
+                        </td>
+
+                        {/* Ô Cận dưới (Min) - Mở khóa nhập liệu, tự động Sync Ngược lên Max của bậc trước */}
+                        <td className="py-2 px-3">
+                          {isFirst ? (
+                            <div className="relative">
+                              <input
+                                type="number"
+                                disabled
+                                value={0}
+                                className="w-full bg-slate-100 text-slate-500 border border-slate-200 rounded px-2.5 py-1 text-xs font-mono font-bold cursor-not-allowed"
+                                title="Bậc 1 luôn có cận dưới cố định là 0 đ"
+                              />
+                            </div>
+                          ) : (
+                            <div className="relative">
+                              <input
+                                type="number"
+                                step="500000"
+                                min={0}
+                                value={item.min}
+                                onChange={(e) => handleBracketChange(idx, 'min', Number(e.target.value))}
+                                className="w-full bg-white border border-slate-300 rounded px-2.5 py-1 text-xs font-mono font-bold text-slate-900 focus:ring-1 focus:ring-[#046a4e] focus:border-[#046a4e]"
+                                title="Sửa Min bậc này sẽ tự động đồng bộ Max của bậc trước"
+                              />
+                            </div>
+                          )}
+                        </td>
+
+                        {/* Ô Cận trên (Max) - Bậc cuối cùng luôn là null (Không giới hạn) */}
+                        <td className="py-2 px-3">
+                          {isLast ? (
+                            <span className="text-slate-500 font-mono italic text-[11px] bg-slate-100 border border-slate-200 px-2.5 py-1 rounded block text-center">
+                              Không giới hạn (null)
+                            </span>
+                          ) : (
+                            <div className="relative">
+                              <input
+                                type="number"
+                                step="500000"
+                                min={item.min}
+                                value={item.max ?? ''}
+                                onChange={(e) => {
+                                  const val = e.target.value === '' ? null : Number(e.target.value);
+                                  handleBracketChange(idx, 'max', val);
+                                }}
+                                className="w-full bg-white border border-slate-300 rounded px-2.5 py-1 text-xs font-mono font-bold text-slate-900 focus:ring-1 focus:ring-[#046a4e] focus:border-[#046a4e]"
+                                title="Sửa Max bậc này sẽ tự động đồng bộ Min của bậc kế tiếp"
+                              />
+                            </div>
+                          )}
+                        </td>
+
+                        {/* Thuế suất (%) */}
+                        <td className="py-2 px-3 text-center">
+                          <div className="relative inline-block w-20">
+                            <input
+                              type="number"
+                              step="0.5"
+                              min="0"
+                              max="100"
+                              value={item.rate}
+                              onChange={(e) => {
+                                const parsedVal = e.target.value === '' ? 0 : Number(e.target.value);
+                                handleBracketChange(idx, 'rate', parsedVal);
+                              }}
+                              className="w-full bg-white border border-slate-300 rounded px-2 py-1 text-xs text-center font-bold text-[#046a4e] focus:ring-1 focus:ring-[#046a4e]"
+                            />
+                            <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-slate-400 font-bold pointer-events-none">%</span>
+                          </div>
+                        </td>
+
+                        {/* Khoảng thu nhập / Tháng */}
+                        <td className="py-2.5 px-3 text-slate-700 font-medium">
+                          {monthlyRangeText}
+                        </td>
+
+                        {/* Quy đổi / Năm */}
+                        <td className="py-2.5 px-3 text-slate-500 font-mono text-[11px]">
+                          {yearlyRangeText}
+                        </td>
+
+                        {/* Thao tác: Xóa bậc (trừ Bậc 1) */}
+                        <td className="py-2 px-3 text-center">
+                          {isFirst ? (
+                            <span className="text-slate-300 text-xs" title="Không thể xóa bậc 1">-</span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveBracket(idx)}
+                              className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                              title={`Xóa Bậc ${item.bracket}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
+            </div>
+
+            <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleAddBracket}
+                  className="bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-semibold px-3 py-2 rounded-lg flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                >
+                  <Plus className="w-3.5 h-3.5 text-[#046a4e]" />
+                  <span>Thêm bậc thuế</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBracketsConfig(DEFAULT_DYNAMIC_TAX_BRACKETS);
+                    showToast('Đã khôi phục Biểu thuế chuẩn 7 bậc theo Luật Thuế TNCN');
+                  }}
+                  className="text-xs text-slate-600 hover:text-slate-900 font-semibold px-3 py-2 rounded-lg border border-slate-200 hover:bg-slate-50 cursor-pointer"
+                >
+                  Khôi phục chuẩn 7 bậc pháp luật
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleSaveBrackets}
+                disabled={isSavingBrackets}
+                className="bg-[#046a4e] hover:bg-[#03543e] disabled:opacity-50 text-white text-xs font-bold px-5 py-2.5 rounded-xl shadow-xs flex items-center gap-2 cursor-pointer transition-all"
+              >
+                <Save className="w-4 h-4 text-emerald-200" />
+                <span>{isSavingBrackets ? 'Đang lưu...' : 'Lưu Biểu Thuế Lũy Tiến'}</span>
+              </button>
             </div>
           </div>
 
@@ -1615,10 +2097,15 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
 
             {/* Sandbox So sánh: Raw Data vs Data Minimization */}
             <div className="bg-slate-50 border border-slate-200 rounded-xl p-4">
-              <h4 className="text-xs font-bold text-slate-800 mb-3 flex items-center gap-2">
-                <Info className="w-4 h-4 text-emerald-600" />
-                <span>Minh chứng Thực thi Data Minimization (Trước vs Sau Xử lý Thẩm tra)</span>
-              </h4>
+              <div className="mb-3">
+                <h4 className="text-xs font-bold text-slate-800 flex items-center gap-2">
+                  <Info className="w-4 h-4 text-emerald-600" />
+                  <span>Minh chứng Thực thi Data Minimization (Trước vs Sau Xử lý Thẩm tra)</span>
+                </h4>
+                <p className="text-[11px] text-slate-400 italic mt-0.5">
+                  * Dữ liệu minh họa nguyên lý hoạt động của kiến trúc Privacy by Design.
+                </p>
+              </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs font-mono">
                 {/* Dữ liệu Gốc (Bị chặn ghi log) */}
                 <div className="bg-white border border-rose-200 rounded-xl p-3 space-y-2">
@@ -1655,7 +2142,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
 
           {/* Bảng Nhật ký Thẩm tra An toàn (Masked Audit Logs) */}
           <div className="bg-white border border-slate-200/90 rounded-2xl shadow-2xs overflow-hidden">
-            <div className="p-5 border-b border-slate-100 flex items-center justify-between">
+            <div className="p-5 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">
                   Nhật ký Giám sát Xử lý Rule Engine (Masked Audit Logs)
@@ -1665,9 +2152,36 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                 </p>
               </div>
 
-              <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-full">
-                {serverAuditLogs.length > 0 ? serverAuditLogs.length : mockMaskedAuditLogs.length} Phiên gần nhất
-              </span>
+              <div className="flex items-center gap-3 w-full md:w-auto">
+                {/* Search Box theo Mã phiên / Log ID */}
+                <div className="relative w-full sm:w-72">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                    placeholder="Tìm theo Mã phiên / Log ID..."
+                    className="w-full bg-slate-50 hover:bg-slate-100/70 focus:bg-white text-xs pl-8 pr-8 py-2 rounded-xl border border-slate-200/90 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 text-slate-800 placeholder-slate-400 transition-all outline-hidden font-mono"
+                  />
+                  {searchTerm && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchTerm('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5 cursor-pointer"
+                      title="Xóa tìm kiếm"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-full shrink-0 whitespace-nowrap flex items-center gap-1.5">
+                  {isLoadingLogs && <RefreshCw className="w-3 h-3 animate-spin text-emerald-600" />}
+                  <span>
+                    {serverAuditLogs.length} Phiên {debouncedSearch ? 'tìm thấy' : 'gần nhất'}
+                  </span>
+                </span>
+              </div>
             </div>
 
             <div className="overflow-x-auto">
@@ -1680,69 +2194,254 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                     <th className="py-3 px-4">Mục đích xử lý (Điều 9 NĐ 13)</th>
                     <th className="py-3 px-4 text-center">Rules Thẩm tra</th>
                     <th className="py-3 px-4 text-center">Hạn lưu vết</th>
+                    <th className="py-3 px-4 text-center">Thao tác</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-sans">
                   {serverAuditLogs.length > 0 ? (
-                    serverAuditLogs.map((log) => (
-                      <tr key={log.id} className="hover:bg-slate-50/70">
-                        <td className="py-3 px-4 font-mono font-bold text-slate-700">
-                          {log.id.length > 12 ? `${log.id.slice(0, 8)}...` : log.id}
-                        </td>
-                        <td className="py-3 px-4 text-slate-500 whitespace-nowrap">
-                          {new Date(log.createdAt).toLocaleString('vi-VN')}
-                        </td>
-                        <td className="py-3 px-4 font-mono text-slate-800">
-                          <div>CCCD: {isDataMasked ? log.maskedCccd : '079095018492'}</div>
-                          <div className="text-[10px] text-slate-400">MST: {isDataMasked ? log.maskedMst : '8492019381'}</div>
-                        </td>
-                        <td className="py-3 px-4 text-slate-600 text-[11px]">
-                          {log.purpose || 'Quyết toán thuế TNCN'}
-                        </td>
-                        <td className="py-3 px-4 text-center">
-                          <div className="flex items-center justify-center gap-1 flex-wrap">
-                            {(log.triggeredRules || []).map(r => (
-                              <span key={r} className="font-mono text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
-                                {r}
-                              </span>
-                            ))}
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 text-center text-slate-400 text-[11px] whitespace-nowrap">
-                          {log.minimizationStatus || '1 năm'}
-                        </td>
-                      </tr>
-                    ))
+                    serverAuditLogs.map((log) => {
+                      const isExpanded = expandedLogId === log.id;
+                      const parsedDetails = parseViolationDetails(log.violationDetails);
+                      return (
+                        <React.Fragment key={log.id}>
+                          <tr className={`transition-colors ${isExpanded ? 'bg-slate-50 font-medium' : 'hover:bg-slate-50/70'}`}>
+                            <td className="py-3 px-4 font-mono font-bold text-slate-700">
+                              <div className="flex items-center gap-1.5" title={`Mã tra cứu đầy đủ: ${log.id}`}>
+                                <span className="text-slate-800 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200/80 font-mono text-[11px] select-all">
+                                  {log.id.length > 12 ? `${log.id.slice(0, 8)}...` : log.id}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    navigator.clipboard.writeText(log.id);
+                                    setCopiedLogId(log.id);
+                                    setTimeout(() => setCopiedLogId(null), 2000);
+                                  }}
+                                  className="text-slate-400 hover:text-slate-700 transition-colors p-0.5 cursor-pointer"
+                                  title="Sao chép toàn bộ UUID phiên chạy"
+                                >
+                                  {copiedLogId === log.id ? (
+                                    <Check className="w-3 h-3 text-emerald-600" />
+                                  ) : (
+                                    <Copy className="w-3 h-3" />
+                                  )}
+                                </button>
+                              </div>
+                            </td>
+                            <td className="py-3 px-4 text-slate-500 whitespace-nowrap">
+                              {new Date(log.createdAt).toLocaleString('vi-VN')}
+                            </td>
+                            <td className="py-3 px-4 font-mono text-slate-800">
+                              <div>
+                                CCCD:{' '}
+                                {isDataMasked ? (
+                                  log.maskedCccd
+                                ) : (
+                                  <span className="text-amber-600 text-[11px] font-sans italic font-normal">
+                                    [Yêu cầu quyền Super Admin để giải mã]
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10px] text-slate-400">
+                                MST:{' '}
+                                {isDataMasked ? (
+                                  log.maskedMst
+                                ) : (
+                                  <span className="text-amber-600 text-[10px] font-sans italic font-normal">
+                                    [Yêu cầu quyền Super Admin để giải mã]
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-3 px-4 text-slate-600 text-[11px]">
+                              {log.purpose || 'Quyết toán thuế TNCN'}
+                            </td>
+                            <td className="py-3 px-4 text-center">
+                              <div className="flex items-center justify-center gap-1 flex-wrap">
+                                {(log.triggeredRules || []).map((r) => (
+                                  <span
+                                    key={r}
+                                    className="font-mono text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded"
+                                  >
+                                    {r}
+                                  </span>
+                                ))}
+                              </div>
+                            </td>
+                            <td className="py-3 px-4 text-center text-slate-400 text-[11px] whitespace-nowrap">
+                              {log.minimizationStatus || '1 năm'}
+                            </td>
+                            <td className="py-3 px-4 text-center whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => toggleRow(log.id)}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer border ${
+                                  isExpanded
+                                    ? 'bg-emerald-700 text-white border-emerald-700 shadow-2xs'
+                                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100 hover:text-slate-900'
+                                }`}
+                                title={isExpanded ? 'Thu gọn chi tiết' : 'Xem chi tiết vi phạm'}
+                              >
+                                <span>{isExpanded ? 'Thu gọn' : 'Chi tiết'}</span>
+                                {isExpanded ? (
+                                  <ChevronUp className="w-3.5 h-3.5" />
+                                ) : (
+                                  <ChevronDown className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            </td>
+                          </tr>
+
+                          {/* Khối mở rộng (Expanded Box) hiển thị violation_details */}
+                          {isExpanded && (
+                            <tr className="bg-slate-50 border-b border-slate-200">
+                              <td colSpan={7} className="px-6 py-4">
+                                <div className="rounded-xl border border-slate-200/90 bg-white p-4 shadow-2xs space-y-3.5">
+                                  {/* Header của khối mở rộng */}
+                                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+                                    <div className="flex items-center gap-2">
+                                      <div className="w-6 h-6 rounded-md bg-emerald-50 text-emerald-700 flex items-center justify-center">
+                                        <FileText className="w-3.5 h-3.5" />
+                                      </div>
+                                      <span className="font-semibold text-xs text-slate-900">
+                                        Chi tiết Thẩm tra & Cảnh báo Vi phạm (violation_details)
+                                      </span>
+                                    </div>
+
+                                    {/* Các thông số tổng quan phiên */}
+                                    <div className="flex items-center gap-2 flex-wrap text-xs">
+                                      {parsedDetails.summary?.overallStatus && (
+                                        <span
+                                          className={`px-2 py-0.5 text-[10px] font-bold rounded uppercase ${
+                                            parsedDetails.summary.overallStatus === 'PASSED'
+                                              ? 'bg-emerald-100 text-emerald-800'
+                                              : parsedDetails.summary.overallStatus === 'FAILED'
+                                              ? 'bg-rose-100 text-rose-800'
+                                              : 'bg-amber-100 text-amber-800'
+                                          }`}
+                                        >
+                                          Trạng thái: {parsedDetails.summary.overallStatus}
+                                        </span>
+                                      )}
+                                      {parsedDetails.summary?.rulesScanned !== undefined && (
+                                        <span className="text-[11px] text-slate-500">
+                                          Đã quét: <strong className="text-slate-700">{parsedDetails.summary.rulesScanned}</strong> rules
+                                        </span>
+                                      )}
+                                      {parsedDetails.summary?.rulesWarning !== undefined && (
+                                        <span className="text-[11px] text-amber-700">
+                                          Cảnh báo: <strong>{parsedDetails.summary.rulesWarning}</strong>
+                                        </span>
+                                      )}
+                                      {parsedDetails.summary?.taxBalance !== undefined && (
+                                        <span className="text-[11px] text-slate-600">
+                                          Chênh lệch thuế:{' '}
+                                          <strong className={parsedDetails.summary.taxBalance < 0 ? 'text-emerald-700 font-mono' : 'text-slate-800 font-mono'}>
+                                            {new Intl.NumberFormat('vi-VN').format(parsedDetails.summary.taxBalance)} ₫
+                                          </strong>
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  {/* Danh sách lỗi / findings */}
+                                  {parsedDetails.items.length > 0 ? (
+                                    <div className="space-y-2">
+                                      <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                                        Nội dung phát hiện ({parsedDetails.items.length}):
+                                      </div>
+                                      <div className="grid gap-2">
+                                        {parsedDetails.items.map((item, idx) => {
+                                          const isCritical = item.severity === 'CRITICAL' || item.status === 'FAILED';
+                                          const isWarning = item.severity === 'WARNING' || item.status === 'WARNING';
+                                          return (
+                                            <div
+                                              key={idx}
+                                              className={`flex items-start gap-3 p-3 rounded-lg border text-xs transition-colors ${
+                                                isCritical
+                                                  ? 'bg-rose-50/50 border-rose-200/80 text-rose-950'
+                                                  : isWarning
+                                                  ? 'bg-amber-50/50 border-amber-200/80 text-amber-950'
+                                                  : 'bg-slate-50/70 border-slate-200 text-slate-800'
+                                              }`}
+                                            >
+                                              {item.rule && (
+                                                <span
+                                                  className={`shrink-0 font-mono text-[11px] font-bold px-2 py-0.5 rounded border ${
+                                                    isCritical
+                                                      ? 'bg-rose-100 border-rose-300 text-rose-800'
+                                                      : isWarning
+                                                      ? 'bg-amber-100 border-amber-300 text-amber-800'
+                                                      : 'bg-slate-200 border-slate-300 text-slate-700'
+                                                  }`}
+                                                >
+                                                  {item.rule}
+                                                </span>
+                                              )}
+                                              <div className="flex-1 min-w-0">
+                                                {item.ruleName && (
+                                                  <div className="font-semibold text-slate-900 mb-0.5">
+                                                    {item.ruleName}
+                                                  </div>
+                                                )}
+                                                <p className="text-slate-700 leading-relaxed">
+                                                  {item.message}
+                                                </p>
+                                              </div>
+                                              {(item.status || item.severity) && (
+                                                <span className="shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded bg-white/80 border border-slate-200/70 text-slate-500">
+                                                  {item.status || item.severity}
+                                                </span>
+                                              )}
+                                            </div>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <div className="py-2 text-slate-400 italic text-xs flex items-center gap-1.5">
+                                      <Info className="w-3.5 h-3.5 shrink-0" />
+                                      <span>Không có chi tiết bổ sung</span>
+                                    </div>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })
                   ) : (
-                    mockMaskedAuditLogs.map((log) => (
-                      <tr key={log.id} className="hover:bg-slate-50/70">
-                        <td className="py-3 px-4 font-mono font-bold text-slate-700">
-                          {log.id}
-                        </td>
-                        <td className="py-3 px-4 text-slate-500 whitespace-nowrap">
-                          {log.timestamp}
-                        </td>
-                        <td className="py-3 px-4 font-mono text-slate-800">
-                          <div>CCCD: {isDataMasked ? log.maskedCccd : '079095018492'}</div>
-                          <div className="text-[10px] text-slate-400">MST: {isDataMasked ? log.maskedMst : '8492019381'}</div>
-                        </td>
-                        <td className="py-3 px-4 text-slate-600 text-[11px]">
-                          {log.purpose}
-                        </td>
-                        <td className="py-3 px-4 text-center">
-                          <div className="flex items-center justify-center gap-1">
-                            {log.triggeredRules.map(r => (
-                              <span key={r} className="font-mono text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
-                                {r}
-                              </span>
-                            ))}
+                    <tr>
+                      <td colSpan={7} className="py-12 px-4 text-center text-slate-500">
+                        <div className="flex flex-col items-center justify-center gap-2">
+                          <div className="w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-400">
+                            <ShieldCheck className="w-5 h-5 text-slate-400" />
                           </div>
-                        </td>
-                        <td className="py-3 px-4 text-center text-slate-400 text-[11px] whitespace-nowrap">
-                          {log.retentionExpires}
-                        </td>
-                      </tr>
-                    ))
+                          <span className="font-semibold text-xs text-slate-700">
+                            {debouncedSearch ? 'Không tìm thấy phiên kiểm toán phù hợp' : 'Chưa có dữ liệu nhật ký hệ thống'}
+                          </span>
+                          <span className="text-[11px] text-slate-400 max-w-sm">
+                            {debouncedSearch ? (
+                              <span>
+                                Không tìm thấy bản ghi nào khớp với mã <code className="font-mono bg-slate-100 px-1 py-0.5 rounded text-slate-600">{debouncedSearch}</code>. Vui lòng kiểm tra lại mã tra cứu.
+                              </span>
+                            ) : (
+                              'Các phiên thẩm tra Rule Engine mới sẽ được tự động lưu vết và hiển thị tại đây theo chuẩn Nghị định 13/2023/NĐ-CP.'
+                            )}
+                          </span>
+                          {debouncedSearch && (
+                            <button
+                              type="button"
+                              onClick={() => setSearchTerm('')}
+                              className="mt-2 text-xs font-semibold text-emerald-700 hover:text-emerald-800 hover:underline cursor-pointer"
+                            >
+                              Xóa bộ lọc tìm kiếm
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
                   )}
                 </tbody>
               </table>

@@ -150,6 +150,13 @@ export class DependentService {
       throw new NotFoundError('Không tìm thấy hồ sơ thuế hoặc bạn không có quyền truy cập vào hồ sơ này.');
     }
 
+    const IMMUTABLE_FILING_STATUSES = ['submitted', 'accepted', 'refund_processed'];
+    if (IMMUTABLE_FILING_STATUSES.includes(profile.filing_status)) {
+      throw new ValidationError(
+        `Không thể thêm người phụ thuộc cho hồ sơ thuế đã nộp hoặc tiếp nhận chính thức (trạng thái: '${profile.filing_status}'). Toàn bộ số liệu đã khóa bất biến.`
+      );
+    }
+
     // Chuẩn hóa định dạng startMonth & endMonth (YYYY-MM)
     const taxYear = profile.tax_year || 2025;
     const startMonth = this.normalizeMonthYear(rawStartMonth, `${taxYear}-01`);
@@ -215,6 +222,14 @@ export class DependentService {
       throw new NotFoundError('Không tìm thấy người phụ thuộc hoặc bạn không có quyền truy cập.');
     }
 
+    const profile = await profileRepository.findById(client, existing.profile_id);
+    const IMMUTABLE_FILING_STATUSES = ['submitted', 'accepted', 'refund_processed'];
+    if (profile && IMMUTABLE_FILING_STATUSES.includes(profile.filing_status)) {
+      throw new ValidationError(
+        `Không thể sửa đổi người phụ thuộc của hồ sơ thuế đã nộp hoặc tiếp nhận chính thức (trạng thái: '${profile.filing_status}'). Toàn bộ số liệu đã khóa bất biến.`
+      );
+    }
+
     const monthsApplied = dto.monthsApplied !== undefined
       ? Number(dto.monthsApplied)
       : (dto as any).deduction_months !== undefined
@@ -270,6 +285,19 @@ export class DependentService {
     id: string,
     client: PoolClient
   ): Promise<void> {
+    const existing = await dependentRepository.findById(client, id);
+    if (!existing) {
+      throw new NotFoundError('Không tìm thấy người phụ thuộc hoặc bạn không có quyền truy cập.');
+    }
+
+    const profile = await profileRepository.findById(client, existing.profile_id);
+    const IMMUTABLE_FILING_STATUSES = ['submitted', 'accepted', 'refund_processed'];
+    if (profile && IMMUTABLE_FILING_STATUSES.includes(profile.filing_status)) {
+      throw new ValidationError(
+        `Không thể xóa người phụ thuộc của hồ sơ thuế đã nộp hoặc tiếp nhận chính thức (trạng thái: '${profile.filing_status}'). Toàn bộ số liệu đã khóa bất biến.`
+      );
+    }
+
     const deleted = await dependentRepository.delete(client, id);
     if (!deleted) {
       throw new NotFoundError('Không tìm thấy người phụ thuộc hoặc bạn không có quyền truy cập.');

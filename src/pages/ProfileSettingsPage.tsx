@@ -19,13 +19,10 @@ import {
   Smartphone,
   Copy,
   Check,
-  Info,
   ChevronRight,
   ShieldCheck,
   Key,
   Laptop,
-  Edit3,
-  ArrowLeftRight,
   X
 } from 'lucide-react';
 import type { ScreenType } from '../App';
@@ -36,13 +33,11 @@ import { storageUtil } from '../utils/storage.util';
 import type { UpdateUserProfileDto } from '../types/business.types';
 import type { 
   TaxpayerProfile, 
-  BankAccountInfo, 
   SecuritySettings, 
   PrivacySettings
 } from '../data/mockUserProfile';
 import {
   initialTaxpayerProfile,
-  initialBankAccountInfo,
   initialSecuritySettings,
   initialPrivacySettings,
   TAX_DEPARTMENTS_OPTIONS
@@ -125,7 +120,7 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
   const [isSaving, setIsSaving] = useState(false);
 
   // Horizontal Profile Tabs state
-  const [activeTab, setActiveTab] = useState<'profile' | 'bank' | 'security' | 'privacy'>('profile');
+  const [activeTab, setActiveTab] = useState<'profile' | 'security' | 'privacy'>('profile');
 
   // Form State: Taxpayer Info (Khởi tạo an toàn tuyệt đối tránh lỗi controlled input)
   const [profile, setProfile] = useState<TaxpayerProfile>(() => {
@@ -150,30 +145,6 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
     }
   }, [user]);
 
-  // Form State: Bank Account Info
-  const [bankInfo, setBankInfo] = useState<BankAccountInfo>(() => {
-    const saved = localStorage.getItem('thutra_bank_info');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        return {
-          bankName: parsed.bankName ?? initialBankAccountInfo.bankName ?? '',
-          bankShortName: parsed.bankShortName ?? initialBankAccountInfo.bankShortName ?? '',
-          bankBranch: parsed.bankBranch ?? initialBankAccountInfo.bankBranch ?? '',
-          accountNumber: parsed.accountNumber ?? initialBankAccountInfo.accountNumber ?? '',
-          accountHolder: parsed.accountHolder ?? initialBankAccountInfo.accountHolder ?? '',
-          isDefault: parsed.isDefault ?? true,
-          etaxReady: parsed.etaxReady ?? true,
-          napasMatched: parsed.napasMatched ?? true,
-          matchRate: parsed.matchRate ?? '100%',
-        };
-      } catch {
-        return initialBankAccountInfo;
-      }
-    }
-    return initialBankAccountInfo;
-  });
-
   // Form State: Security & 2FA
   const [security, setSecurity] = useState<SecuritySettings>(initialSecuritySettings);
 
@@ -196,7 +167,6 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
 
   // Modals
   const [isPreview02Open, setIsPreview02Open] = useState(false);
-  const [isEditBankModalOpen, setIsEditBankModalOpen] = useState(false);
   const [isDeleteAccountModalOpen, setIsDeleteAccountModalOpen] = useState(false);
 
   // Handlers
@@ -326,11 +296,10 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
   const handleBackupData = () => {
     const backupData = {
       taxpayerProfile: profile,
-      bankAccount: bankInfo,
       security: security,
       privacy: privacy,
       exportedAt: new Date().toISOString(),
-      system: 'ThuTra TNCN 2024',
+      system: 'ThuTra TNCN',
     };
     const blob = new Blob([JSON.stringify(backupData, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -361,13 +330,7 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
     toast.success('✓ Đã cập nhật mật khẩu bảo mật mới thành công!');
   };
 
-  const handleCheckNapas = () => {
-    const msg = '✓ Napas xác nhận: Tài khoản ngân hàng khớp 100% với CCCD ' + (profile.cccd || profile.idCard);
-    setToastMessage(msg);
-    toast.success(msg);
-  };
-
-  const scrollToSection = (sectionId: string, tab: 'profile' | 'bank' | 'security' | 'privacy') => {
+  const scrollToSection = (sectionId: string, tab: 'profile' | 'security' | 'privacy') => {
     setActiveTab(tab);
     const element = document.getElementById(sectionId);
     if (element) {
@@ -403,7 +366,7 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
                 Hồ sơ cá nhân & Cài đặt tài khoản
               </h1>
               <p className="text-xs text-slate-500 mt-1 max-w-2xl">
-                Quản lý thông tin định danh thuế, tài khoản ngân hàng nhận tiền hoàn và bảo mật cá nhân trên ThuTra.
+                Quản lý thông tin định danh người nộp thuế, bảo mật đăng nhập và quyền riêng tư trên ThuTra.
               </p>
             </div>
 
@@ -442,19 +405,6 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
               >
                 <User className="w-4 h-4" />
                 <span>Thông tin Người nộp thuế</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => scrollToSection('section-bank', 'bank')}
-                className={`flex items-center gap-2 py-3 border-b-2 transition-all cursor-pointer whitespace-nowrap ${
-                  activeTab === 'bank'
-                    ? 'border-[#046a4e] text-[#046a4e] font-bold'
-                    : 'border-transparent text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                <CreditCard className="w-4 h-4" />
-                <span>Tài khoản Ngân hàng Hoàn thuế</span>
               </button>
 
               <button
@@ -764,151 +714,7 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
             </form>
           </div>
 
-          {/* Section 2: Tài khoản Ngân hàng Nhận Hoàn Thuế */}
-          <div id="section-bank" className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-2xs space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-              <div>
-                <h3 className="text-base font-bold text-slate-900 tracking-tight">
-                  Tài khoản Ngân hàng Nhận Hoàn Thuế
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Thông tin dùng để Kho Bạc Nhà Nước giải ngân tiền hoàn thuế thu nhập cá nhân trực tiếp.
-                </p>
-              </div>
-              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200/80 rounded-xl self-start">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                <span>01 Tài khoản nhận hoàn duy nhất trên Tờ khai 02/QTT</span>
-              </span>
-            </div>
-
-            {/* Light Blue Info Box */}
-            <div className="bg-sky-50 border border-sky-200 rounded-xl p-3 flex items-start gap-2.5 text-xs text-sky-900">
-              <Info className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
-              <p className="leading-relaxed">
-                Thông tin tài khoản ngân hàng này sẽ được tự động điền vào <strong>Mục đăng ký nhận hoàn thuế</strong> trên tờ khai 02/QTT-TNCN khi xuất file XML gửi lên Cổng Thuế Nhà Nước.
-              </p>
-            </div>
-
-            {/* Bank Card & Details Grid */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch pt-2">
-              {/* Left Column: Bank Card Component */}
-              <div className="lg:col-span-5 flex flex-col justify-center">
-                <div className="w-full bg-gradient-to-br from-[#065f46] via-[#046a4e] to-[#022c22] rounded-2xl p-5 text-white shadow-md relative overflow-hidden flex flex-col justify-between min-h-[190px]">
-                  {/* Subtle card sheen decoration */}
-                  <div className="absolute -right-10 -bottom-10 w-44 h-44 rounded-full bg-white/5 pointer-events-none"></div>
-                  <div className="absolute right-12 top-4 w-28 h-28 rounded-full bg-emerald-400/10 blur-xl pointer-events-none"></div>
-
-                  {/* Card Header */}
-                  <div className="flex items-start justify-between relative z-10">
-                    <div>
-                      <p className="text-xs font-black tracking-wider text-emerald-100">
-                        {bankInfo.bankShortName}
-                      </p>
-                      <p className="text-[10px] text-emerald-200/90 font-medium">
-                        {bankInfo.bankName}
-                      </p>
-                    </div>
-                    {/* Metallic Golden Chip */}
-                    <div className="w-10 h-7 rounded-md bg-gradient-to-br from-amber-200 via-yellow-400 to-amber-500 border border-amber-300 shadow-inner flex flex-col justify-center p-1 relative">
-                      <div className="border-t border-b border-amber-700/40 h-2 w-full"></div>
-                    </div>
-                  </div>
-
-                  {/* Card Number */}
-                  <div className="my-3 relative z-10">
-                    <p className="text-[9px] uppercase tracking-widest text-emerald-300/80 font-medium">
-                      SỐ TÀI KHOẢN HƯỞNG THỤ
-                    </p>
-                    <p className="font-mono text-xl sm:text-2xl font-bold tracking-widest text-white mt-0.5">
-                      {bankInfo.accountNumber}
-                    </p>
-                  </div>
-
-                  {/* Card Footer */}
-                  <div className="flex items-end justify-between relative z-10">
-                    <div>
-                      <p className="text-[9px] uppercase tracking-wider text-emerald-300/80 font-medium">
-                        CHỦ TÀI KHOẢN
-                      </p>
-                      <p className="font-mono text-xs font-semibold text-white tracking-wide mt-0.5">
-                        {bankInfo.accountHolder}
-                      </p>
-                    </div>
-                    <span className="bg-emerald-950/70 border border-emerald-400/30 text-[10px] text-emerald-200 px-2.5 py-0.5 rounded-full font-medium flex items-center gap-1">
-                      <Check className="w-3 h-3 text-emerald-300" />
-                      <span>Tài khoản chính</span>
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Right Column: Account Details & Napas Reconciliation */}
-              <div className="lg:col-span-7 bg-slate-50/60 border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-col justify-between space-y-4">
-                <div>
-                  <div className="flex items-center justify-between flex-wrap gap-2 pb-3 border-b border-slate-200/80">
-                    <div className="flex items-center gap-2">
-                      <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                      <h4 className="text-xs font-bold text-slate-800">
-                        Tài khoản mặc định nhận hoàn thuế
-                      </h4>
-                    </div>
-                    <span className="bg-emerald-50 text-[#046a4e] text-[10px] font-semibold px-2 py-0.5 rounded-full border border-emerald-200/60 flex items-center gap-1">
-                      <Check className="w-3 h-3" /> Sẵn sàng liên kết eTax
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 mt-3 text-xs">
-                    <div>
-                      <span className="text-slate-400 text-[11px] block">Ngân hàng phát hành:</span>
-                      <strong className="text-slate-800 text-xs block mt-0.5 font-semibold">
-                        {bankInfo.bankName}
-                      </strong>
-                    </div>
-                    <div>
-                      <span className="text-slate-400 text-[11px] block">Chi nhánh thụ hưởng:</span>
-                      <strong className="text-slate-800 text-xs block mt-0.5 font-semibold">
-                        {bankInfo.bankBranch}
-                      </strong>
-                    </div>
-                    <div>
-                      <span className="text-slate-400 text-[11px] block">Họ và tên chủ tài khoản:</span>
-                      <strong className="text-slate-800 text-xs block mt-0.5 font-mono font-semibold">
-                        {bankInfo.accountHolder}
-                      </strong>
-                    </div>
-                    <div>
-                      <span className="text-slate-400 text-[11px] block">Tình trạng đối soát danh tính:</span>
-                      <span className="text-[#046a4e] text-xs font-semibold flex items-center gap-1 mt-0.5">
-                        <Check className="w-3.5 h-3.5" /> {bankInfo.matchRate}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2.5 pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setIsEditBankModalOpen(true)}
-                    className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl shadow-2xs transition-colors cursor-pointer"
-                  >
-                    <Edit3 className="w-3.5 h-3.5 text-slate-500" />
-                    <span>Thay đổi tài khoản ngân hàng</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleCheckNapas}
-                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl shadow-2xs transition-colors cursor-pointer"
-                  >
-                    <ArrowLeftRight className="w-3.5 h-3.5 text-slate-500" />
-                    <span>Kiểm tra lại với Napas</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Section 3: Bảo mật & Đăng nhập */}
+          {/* Section 2: Bảo mật & Đăng nhập */}
           <div id="section-security" className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-2xs space-y-5">
             <div className="flex items-center justify-between pb-4 border-b border-slate-100">
               <div>
@@ -1208,10 +1014,10 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
                 <span className="font-bold text-slate-800">{profile.taxDepartment}</span>
               </div>
 
-              <div className="bg-emerald-50/70 border border-emerald-200 p-3 rounded-lg text-emerald-900">
+              <div className="bg-slate-50 border border-slate-200 p-3 rounded-lg text-slate-700">
                 <span className="font-bold block text-xs">[48] Đăng ký nhận hoàn thuế qua tài khoản ngân hàng:</span>
-                <p className="mt-1">
-                  Chủ TK: <strong>{bankInfo.accountHolder}</strong> • STK: <strong>{bankInfo.accountNumber}</strong> • Ngân hàng: <strong>{bankInfo.bankName}</strong> ({bankInfo.bankBranch})
+                <p className="mt-1 text-slate-500 italic">
+                  Đăng ký trực tiếp tại Bước 3 khi nộp hồ sơ quyết toán hoặc nhận tiền hoàn mặt tại Kho Bạc Nhà Nước.
                 </p>
               </div>
             </div>
@@ -1228,87 +1034,7 @@ export const ProfileSettingsPage: React.FC<ProfileSettingsPageProps> = ({
         </div>
       )}
 
-      {/* MODAL 2: Thay đổi tài khoản ngân hàng */}
-      {isEditBankModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 relative">
-            <button
-              onClick={() => setIsEditBankModalOpen(false)}
-              className="absolute top-4 right-4 text-slate-400 hover:text-slate-600 p-1 cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
-            <h3 className="text-base font-bold text-slate-900 mb-1">
-              Thay đổi tài khoản ngân hàng nhận hoàn thuế
-            </h3>
-            <p className="text-xs text-slate-500 mb-4">
-              Nhập số tài khoản ngân hàng chính chủ đứng tên <strong>{profile.fullName}</strong>.
-            </p>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                localStorage.setItem('thutra_bank_info', JSON.stringify(bankInfo));
-                setIsEditBankModalOpen(false);
-                setToastMessage('✓ Đã cập nhật số tài khoản nhận tiền hoàn thuế thành công!');
-              }}
-              className="space-y-3 text-xs"
-            >
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Ngân hàng thụ hưởng</label>
-                <input
-                  type="text"
-                  value={bankInfo.bankName}
-                  onChange={(e) => setBankInfo(prev => ({ ...prev, bankName: e.target.value }))}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-[#046a4e]/20"
-                  required
-                />
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Số tài khoản hưởng thụ</label>
-                <input
-                  type="text"
-                  value={bankInfo.accountNumber}
-                  onChange={(e) => setBankInfo(prev => ({ ...prev, accountNumber: e.target.value }))}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono focus:ring-2 focus:ring-[#046a4e]/20"
-                  required
-                />
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Chi nhánh</label>
-                <input
-                  type="text"
-                  value={bankInfo.bankBranch}
-                  onChange={(e) => setBankInfo(prev => ({ ...prev, bankBranch: e.target.value }))}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:ring-2 focus:ring-[#046a4e]/20"
-                  required
-                />
-              </div>
-
-              <div className="pt-3 flex justify-end gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setIsEditBankModalOpen(false)}
-                  className="px-4 py-2 text-slate-600 bg-slate-100 rounded-xl"
-                >
-                  Hủy
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 text-white bg-[#046a4e] hover:bg-[#03543e] rounded-xl font-semibold"
-                >
-                  Lưu tài khoản
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-
-      {/* MODAL 4: Xác nhận xóa tài khoản */}
+      {/* MODAL: Xác nhận xóa tài khoản */}
       {isDeleteAccountModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-rose-200 relative text-xs">

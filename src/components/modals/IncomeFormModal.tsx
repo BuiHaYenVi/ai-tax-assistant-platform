@@ -12,6 +12,7 @@ import {
   Check,
   Percent
 } from 'lucide-react';
+import { adminApi } from '../../services/admin.api';
 
 export type IncomeCategory = 'labor' | 'freelance' | 'capital' | 'rental';
 
@@ -54,6 +55,40 @@ export const IncomeFormModal: React.FC<IncomeFormModalProps> = ({
   const [insuranceDeduction, setInsuranceDeduction] = useState<number>(0);
   const [applyPersonalDeduction, setApplyPersonalDeduction] = useState(true);
   const [showTooltip, setShowTooltip] = useState<string | null>(null);
+
+  const [insuranceConfig, setInsuranceConfig] = useState({
+    baseSalary: 2340000,
+    maxMultiplier: 20,
+    totalRate: 10.5,
+    maxCapYearly: 58968000,
+  });
+
+  useEffect(() => {
+    let isMounted = true;
+    adminApi.getPublicSettings()
+      .then((res) => {
+        if (isMounted && res.success && res.data) {
+          const base = Number(res.data.baseSalary) || 2340000;
+          const mult = Number(res.data.maxInsuranceBaseMultiplier) || 20;
+          const rates = res.data.insuranceRates;
+          const rateSum = rates ? Number((rates.social + rates.health + rates.unemployment).toFixed(2)) : 10.5;
+          const cap = Math.round(base * mult * 12 * (rateSum / 100));
+          setInsuranceConfig({
+            baseSalary: base,
+            maxMultiplier: mult,
+            totalRate: rateSum,
+            maxCapYearly: cap,
+          });
+        }
+      })
+      .catch((err) => {
+        console.warn('[IncomeFormModal] Không thể tải cấu hình bảo hiểm:', err);
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
 
   // Initialize or reset form values
   useEffect(() => {
@@ -393,20 +428,22 @@ export const IncomeFormModal: React.FC<IncomeFormModalProps> = ({
               <div className="flex items-center justify-between">
                 <label className="font-semibold text-slate-800 flex items-center gap-1.5">
                   <ShieldCheck className="w-4 h-4 text-[#046a4e]" />
-                  <span>Bảo hiểm bắt buộc đã đóng (BHXH, BHYT, BHTN 10.5%)</span>
+                  <span>Bảo hiểm bắt buộc đã đóng (BHXH, BHYT, BHTN {insuranceConfig.totalRate}%)</span>
                 </label>
                 <button
                   type="button"
                   onClick={() => {
                     if (totalIncome > 0) {
-                      // Typical Vietnam insurance capped around 36M/month base, or estimate 10.5%
-                      const est = Math.min(totalIncome * 0.105, 45360000);
+                      const est = Math.min(
+                        totalIncome * (insuranceConfig.totalRate / 100),
+                        insuranceConfig.maxCapYearly
+                      );
                       setInsuranceDeduction(Math.round(est));
                     }
                   }}
                   className="text-[11px] text-[#046a4e] font-semibold hover:underline cursor-pointer"
                 >
-                  Tự động ước tính (10.5%)
+                  Tự động ước tính ({insuranceConfig.totalRate}%)
                 </button>
               </div>
               <div className="relative">
@@ -425,7 +462,7 @@ export const IncomeFormModal: React.FC<IncomeFormModalProps> = ({
                 </span>
               </div>
               <p className="text-[10.5px] text-slate-500 leading-tight">
-                Khoản bảo hiểm bắt buộc này được trừ 100% trước khi tính thuế thu nhập cá nhân.
+                Khoản bảo hiểm bắt buộc này được trừ 100% trước khi tính thuế TNCN (Trần đóng: {new Intl.NumberFormat('vi-VN').format(insuranceConfig.maxCapYearly)} VNĐ/năm).
               </p>
             </div>
           )}

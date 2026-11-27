@@ -180,6 +180,7 @@ export class AdminService {
       page,
       limit,
       actionType: query.action,
+      searchId: query.search || query.searchId,
     });
 
     const items: AuditLogResponseDto[] = rows.map((r) => ({

@@ -87,6 +87,16 @@ export interface ChangePasswordDto {
   newPassword: string;
 }
 
+export interface ForgotPasswordRequestDto {
+  email: string;
+}
+
+export interface ResetPasswordRequestDto {
+  email: string;
+  otpCode: string;
+  newPassword: string;
+}
+
 // ==============================================================================
 // 2. PHÂN HỆ HỒ SƠ QUYẾT TOÁN THUẾ (TAX PROFILES)
 // ==============================================================================
@@ -136,6 +146,8 @@ export interface UpdateProfileDto {
   refundAccountHolder?: string;
   notes?: string;
   filingStatus?: TaxFilingStatus;
+  submissionDate?: string;
+  submissionAckCode?: string;
 }
 
 export interface TaxProfileDto {
@@ -361,6 +373,14 @@ export const OcrStatus = {
 
 export type OcrStatus = typeof OcrStatus[keyof typeof OcrStatus];
 
+export interface ExtractedTaxpayerInfo {
+  fullName?: string;
+  mst?: string;
+  cccd?: string;
+  address?: string;
+  phone?: string;
+}
+
 export interface ExtractedOcrData {
   tax_code_issuer: string;
   issuer_name: string;
@@ -377,6 +397,34 @@ export interface ExtractedOcrData {
     serial?: string;
     is_valid?: boolean;
   };
+  insurance_deducted?: number;
+  taxable_income?: number;
+  employee_name?: string;
+  employee_tax_code?: string;
+  employee_cccd?: string;
+  employee_address?: string;
+  employee_phone?: string;
+  employee_tax_code_or_cccd?: string;
+  taxpayer_info?: ExtractedTaxpayerInfo;
+  is_fallback?: boolean;
+  fallback_reason?: string;
+  is_duplicate?: boolean;
+  duplicate_warning?: string;
+  extraction_tier?: 'pdf_text' | 'ai_vision' | 'fallback_mock';
+  validation_warnings?: string[];
+  low_confidence_fields?: string[];
+  field_confidences?: Record<string, number>;
+}
+
+export interface SyncTaxpayerProfileDto {
+  fieldsToSync: Array<'fullName' | 'mst' | 'cccd' | 'address' | 'phone'>;
+  taxpayerData: {
+    fullName?: string;
+    mst?: string;
+    cccd?: string;
+    address?: string;
+    phone?: string;
+  };
 }
 
 export interface ConfirmDocumentDto {
@@ -387,6 +435,7 @@ export interface ConfirmDocumentDto {
   taxDeducted: number;
   taxYear: number;
   createIncomeSource?: boolean;
+  syncTaxpayerProfile?: SyncTaxpayerProfileDto;
 }
 
 export interface DocumentListQueryDto {
@@ -493,13 +542,17 @@ export interface RuleExecutionResult {
 export type AuditFindingDto = RuleExecutionResult;
 
 export interface AuditCalculationDto {
-  grossIncome: number;
+  profileId?: string;
+  grossIncome?: number;
   dependentsCount?: number;
   dependentMonthsTotal?: number;
   insuranceAmount?: number;
   charityAmount?: number;
   taxWithheld?: number;
   monthsInYear?: number;
+  voluntaryPensionDeduction?: number;
+  additionalDependents?: number;
+  additionalPension?: number;
 }
 
 export interface AuditRunResultDto {
@@ -609,6 +662,7 @@ export interface AuditLogQueryDto {
   page?: number;
   limit?: number;
   action?: string;
+  search?: string;
   startDate?: string;
   endDate?: string;
 }
@@ -635,6 +689,13 @@ export interface TaxBracketDto {
   isActive: boolean;
 }
 
+export interface DynamicTaxBracket {
+  bracket: number;
+  min: number;
+  max: number | null;
+  rate: number;
+}
+
 export interface PublicSettingsDto {
   personalDeductionMonthly: number;
   personalDeductionYearly: number;
@@ -652,6 +713,7 @@ export interface PublicSettingsDto {
   exemptionThreshold: number;
   maxVoluntaryPensionYearly: number;
   taxBrackets: TaxBracketDto[];
+  progressiveTaxBrackets?: DynamicTaxBracket[];
 }
 
 export interface SystemSettingDto {
@@ -673,13 +735,21 @@ export interface UpdateSettingItemDto {
   key: string;
   numericValue?: number;
   textValue?: string;
+  jsonValue?: any;
+  value?: any;
+  settingValue?: any;
   isActive?: boolean;
 }
 
 export interface UpdateSettingsRequestDto {
   settings?: UpdateSettingItemDto[];
   settingKey?: string;
+  key?: string;
   numericValue?: number;
   textValue?: string;
+  jsonValue?: any;
+  value?: any;
+  settingValue?: any;
   isActive?: boolean;
+  progressiveTaxBrackets?: DynamicTaxBracket[];
 }

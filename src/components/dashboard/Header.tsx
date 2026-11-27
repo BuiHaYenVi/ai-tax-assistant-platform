@@ -5,11 +5,14 @@ import {
   Smartphone, 
   Bell, 
   HelpCircle, 
-  ChevronDown 
+  ChevronDown,
+  Menu,
+  X
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useNotifications } from '../../contexts/ToastContext';
 import { NotificationDropdown } from './NotificationDropdown';
+import { Sidebar } from './Sidebar';
 import type { ScreenType } from '../../App';
 
 interface HeaderProps {
@@ -43,6 +46,7 @@ export const Header: React.FC<HeaderProps> = ({
   const [searchVal, setSearchVal] = useState('');
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
   const [isNotificationOpen, setIsNotificationOpen] = useState(false);
+  const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
 
   const getInitials = (name?: string) => {
     if (!name) return 'TT';
@@ -67,6 +71,17 @@ export const Header: React.FC<HeaderProps> = ({
     <header className="h-16 bg-white border-b border-slate-200/90 px-6 flex items-center justify-between sticky top-0 z-30 shadow-2xs">
       {/* Left: Brand/Logo + Search box */}
       <div className="flex items-center gap-3.5 flex-1 max-w-xl">
+        {/* Nút Hamburger cho Mobile (< 768px) */}
+        <button
+          type="button"
+          onClick={() => setIsMobileDrawerOpen(!isMobileDrawerOpen)}
+          className="p-1.5 -ml-1 text-slate-600 hover:text-slate-900 md:hidden rounded-lg hover:bg-slate-100 transition-colors cursor-pointer shrink-0"
+          aria-label="Mở menu điều hướng"
+          title="Mở menu điều hướng"
+        >
+          <Menu className="w-5 h-5" />
+        </button>
+
         {/* Brand Logo ThuTra */}
         <div 
           onClick={() => {
@@ -325,6 +340,45 @@ export const Header: React.FC<HeaderProps> = ({
           )}
         </div>
       </div>
+
+      {/* Mobile Navigation Drawer */}
+      {isMobileDrawerOpen && (
+        <div className="fixed inset-0 z-50 md:hidden flex animate-in fade-in duration-200">
+          {/* Backdrop */}
+          <div
+            className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs transition-opacity"
+            onClick={() => setIsMobileDrawerOpen(false)}
+          />
+
+          {/* Drawer content panel */}
+          <div className="relative w-72 max-w-[85vw] bg-white h-full shadow-2xl p-4 flex flex-col z-10 overflow-y-auto">
+            <div className="flex items-center justify-between pb-3 mb-2 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-[#046a4e] flex items-center justify-center text-white shadow-2xs">
+                  <FileText className="w-4 h-4 text-emerald-100" />
+                </div>
+                <span className="font-extrabold text-slate-900 text-sm tracking-tight">ThuTra TNCN</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsMobileDrawerOpen(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg cursor-pointer transition-colors"
+                aria-label="Đóng menu"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <Sidebar
+              currentScreen={currentScreen}
+              onNavigate={(screen) => {
+                if (onNavigate) onNavigate(screen);
+                setIsMobileDrawerOpen(false);
+              }}
+            />
+          </div>
+        </div>
+      )}
     </header>
   );
 };

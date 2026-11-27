@@ -3,6 +3,13 @@
 // Hệ thống: ThuTra TNCN - Giai đoạn 4.2
 // ==============================================================================
 
+export interface DynamicTaxBracket {
+  bracket: number;
+  min: number;
+  max: number | null;
+  rate: number;
+}
+
 export interface TaxBracketDto {
   bracketLevel: number;
   monthlyMin: number;
@@ -32,6 +39,7 @@ export interface PublicSettingsResponseDto {
   exemptionThreshold: number;       // 50,000 VNĐ (Nghị định 126/2020)
   maxVoluntaryPensionYearly: number;// 12,000,000 VNĐ
   taxBrackets: TaxBracketDto[];
+  progressiveTaxBrackets?: DynamicTaxBracket[];
 }
 
 export interface SystemSettingDbEntity {
@@ -71,13 +79,21 @@ export interface UpdateSettingItemDto {
   key: string;
   numericValue?: number;
   textValue?: string;
+  jsonValue?: any;
+  value?: any;
+  settingValue?: any;
   isActive?: boolean;
 }
 
 export interface UpdateSettingsRequestDto {
   settings?: UpdateSettingItemDto[];
   settingKey?: string;
+  key?: string;
   numericValue?: number;
   textValue?: string;
+  jsonValue?: any;
+  value?: any;
+  settingValue?: any;
   isActive?: boolean;
+  progressiveTaxBrackets?: DynamicTaxBracket[];
 }

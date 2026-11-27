@@ -1,5 +1,8 @@
+import React, { useState, useEffect } from 'react';
 import { TrendingUp, ChevronRight } from 'lucide-react';
 import { useTaxFiling } from '../../contexts/TaxFilingContext';
+import { adminApi } from '../../services/admin.api';
+import type { DynamicTaxBracket } from '../../types/business.types';
 
 interface TaxBreakdownCardProps {
   onShowFullBrackets?: () => void;
@@ -7,6 +10,37 @@ interface TaxBreakdownCardProps {
 
 export const TaxBreakdownCard: React.FC<TaxBreakdownCardProps> = ({ onShowFullBrackets }) => {
   const { activeProfile, dependents } = useTaxFiling();
+  const [brackets, setBrackets] = useState<DynamicTaxBracket[]>([]);
+
+  useEffect(() => {
+    let isMounted = true;
+    adminApi.getPublicSettings()
+      .then((res) => {
+        const loaded = res?.data?.progressiveTaxBrackets || (res as any)?.progressiveTaxBrackets;
+        if (isMounted && loaded && Array.isArray(loaded) && loaded.length > 0) {
+          setBrackets(loaded);
+        }
+      })
+      .catch((err) => {
+        console.warn('[TaxBreakdownCard] Không thể nạp biểu thuế:', err);
+      });
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  const b1 = brackets.find(b => b.bracket === 1);
+  const rateB1 = b1 ? b1.rate : 5;
+  const maxYearB1 = b1 && b1.max !== null ? b1.max * 12 : 60000000;
+
+  const b2 = brackets.find(b => b.bracket === 2);
+  const rateB2 = b2 ? b2.rate : 10;
+  const maxYearB2 = b2 && b2.max !== null ? b2.max * 12 : 120000000;
+
+  const b3 = brackets.find(b => b.bracket === 3);
+  const rateB3 = b3 ? b3.rate : 15;
+  const maxYearB3 = b3 && b3.max !== null ? b3.max * 12 : 216000000;
+
   const financial = activeProfile?.financialSummary;
 
   const totalTaxableIncome = financial?.totalTaxableIncome ?? 0;
@@ -80,24 +114,24 @@ export const TaxBreakdownCard: React.FC<TaxBreakdownCardProps> = ({ onShowFullBr
 
           <div className="space-y-1.5 text-[11px]">
             <div className="flex items-center justify-between">
-              <span className="text-slate-600">Bậc 1 (Đến 60tr/năm - 5%):</span>
+              <span className="text-slate-600">Bậc 1 (Đến {formatVND(maxYearB1 / 1000000)}tr/năm - {rateB1}%):</span>
               <span className="font-mono font-medium text-slate-800">
-                {formatVND(Math.min(taxableIncome, 60000000) * 0.05)} đ
+                {formatVND(Math.min(taxableIncome, maxYearB1) * (rateB1 / 100))} đ
               </span>
             </div>
-            {taxableIncome > 60000000 && (
+            {taxableIncome > maxYearB1 && (
               <div className="flex items-center justify-between">
-                <span className="text-slate-600">Bậc 2 (60tr - 120tr - 10%):</span>
+                <span className="text-slate-600">Bậc 2 ({formatVND(maxYearB1 / 1000000)}tr - {formatVND(maxYearB2 / 1000000)}tr - {rateB2}%):</span>
                 <span className="font-mono font-medium text-slate-800">
-                  {formatVND(Math.min(Math.max(0, taxableIncome - 60000000), 60000000) * 0.1)} đ
+                  {formatVND(Math.min(Math.max(0, taxableIncome - maxYearB1), maxYearB2 - maxYearB1) * (rateB2 / 100))} đ
                 </span>
               </div>
             )}
-            {taxableIncome > 120000000 && (
+            {taxableIncome > maxYearB2 && (
               <div className="flex items-center justify-between">
-                <span className="text-slate-600">Bậc 3 (120tr - 216tr - 15%):</span>
+                <span className="text-slate-600">Bậc 3 ({formatVND(maxYearB2 / 1000000)}tr - {formatVND(maxYearB3 / 1000000)}tr - {rateB3}%):</span>
                 <span className="font-mono font-medium text-slate-800">
-                  {formatVND(Math.min(Math.max(0, taxableIncome - 120000000), 96000000) * 0.15)} đ
+                  {formatVND(Math.min(Math.max(0, taxableIncome - maxYearB2), maxYearB3 - maxYearB2) * (rateB3 / 100))} đ
                 </span>
               </div>
             )}

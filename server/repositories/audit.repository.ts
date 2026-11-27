@@ -28,29 +28,34 @@ export class AuditRepository {
     // 1. Lấy thông tin Tax Profile (RLS bảo đảm chỉ lấy được hồ sơ của mình)
     const profileQuery = `
       SELECT 
-        id,
-        user_id,
-        tax_year,
-        period_title,
-        filing_status,
-        tax_department_code,
-        tax_department_name,
-        is_tax_resident,
-        stay_days_in_year,
-        is_authorized_finalization,
-        total_taxable_income,
-        personal_deduction_amount,
-        dependent_deduction_amount,
-        insurance_deduction_amount,
-        charity_deduction_amount,
-        voluntary_pension_deduction,
-        assessable_income,
-        tax_payable,
-        tax_withheld_total,
-        tax_balance,
-        is_exempt_under_50k
-      FROM tax_profiles
-      WHERE id = $1 AND (user_id = current_app_user_id() OR is_super_admin())
+        p.id,
+        p.user_id,
+        p.tax_year,
+        p.period_title,
+        p.filing_status,
+        p.tax_department_code,
+        p.tax_department_name,
+        p.is_tax_resident,
+        p.stay_days_in_year,
+        p.is_authorized_finalization,
+        p.total_taxable_income,
+        p.personal_deduction_amount,
+        p.dependent_deduction_amount,
+        p.insurance_deduction_amount,
+        p.charity_deduction_amount,
+        p.voluntary_pension_deduction,
+        p.assessable_income,
+        p.tax_payable,
+        p.tax_withheld_total,
+        p.tax_balance,
+        p.is_exempt_under_50k,
+        u.cccd AS user_cccd,
+        u.mst AS user_mst,
+        u.full_name AS user_full_name,
+        u.email AS user_email
+      FROM tax_profiles p
+      LEFT JOIN users u ON p.user_id = u.id
+      WHERE p.id = $1 AND (p.user_id = current_app_user_id() OR is_super_admin())
       LIMIT 1;
     `;
     const profileRes = await client.query(profileQuery, [profileId]);

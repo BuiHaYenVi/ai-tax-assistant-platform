@@ -5,12 +5,14 @@ interface DeductionSummarySidebarProps {
   personalDeduction?: number;
   dependentDeduction?: number;
   dependentCount?: number;
+  dependentMonthlyRate?: number;
 }
 
 export const DeductionSummarySidebar: React.FC<DeductionSummarySidebarProps> = ({
   personalDeduction = 132000000,
   dependentDeduction = 52800000,
-  dependentCount = 1
+  dependentCount = 1,
+  dependentMonthlyRate = 4400000
 }) => {
   const totalDeduction = personalDeduction + dependentDeduction;
 
@@ -43,7 +45,7 @@ export const DeductionSummarySidebar: React.FC<DeductionSummarySidebarProps> = (
             </span>
           </div>
           <div className="text-[10px] text-slate-400">
-            {dependentCount} người x 12 tháng x 4.400.000
+            {dependentCount} người x 12 tháng x {new Intl.NumberFormat('vi-VN').format(dependentMonthlyRate)}
           </div>
         </div>
       </div>

@@ -9,6 +9,8 @@ import {
 } from 'lucide-react';
 import { mockTaxData, mockTaxUser, formatVND } from '../../data/mockTaxData';
 import { useAuth } from '../../contexts/AuthContext';
+import { adminApi } from '../../services/admin.api';
+import type { DynamicTaxBracket } from '../../types/business.types';
 
 interface ModalProps {
   isOpen: boolean;
@@ -182,11 +184,35 @@ export const DeductionDetailModal: React.FC<{ isOpen: boolean; onClose: () => vo
 
 // Modal: Biểu thuế lũy tiến 7 bậc chi tiết
 export const FullBracketsModal: React.FC<{ isOpen: boolean; onClose: () => void }> = ({ isOpen, onClose }) => {
+  const [brackets, setBrackets] = React.useState<DynamicTaxBracket[]>([]);
+  const [isLoading, setIsLoading] = React.useState<boolean>(false);
+
+  React.useEffect(() => {
+    if (isOpen) {
+      setIsLoading(true);
+      adminApi.getPublicSettings()
+        .then((res) => {
+          const loaded = res?.data?.progressiveTaxBrackets || (res as any)?.progressiveTaxBrackets;
+          if (loaded && Array.isArray(loaded) && loaded.length > 0) {
+            setBrackets(loaded);
+          }
+        })
+        .catch((err) => {
+          console.warn('[FullBracketsModal] Không thể nạp biểu thuế:', err);
+        })
+        .finally(() => {
+          setIsLoading(false);
+        });
+    }
+  }, [isOpen]);
+
+  const displayBrackets = brackets.length > 0 ? brackets : null;
+
   return (
-    <BaseModal isOpen={isOpen} onClose={onClose} title="Biểu thuế lũy tiến từng phần Luật Thuế TNCN (7 Bậc)">
+    <BaseModal isOpen={isOpen} onClose={onClose} title="Biểu thuế lũy tiến từng phần Luật Thuế TNCN (7 Bậc Động)">
       <div className="space-y-4 text-xs">
         <p className="text-slate-600 text-[11px]">
-          Căn cứ theo Điều 22 Luật Thuế thu nhập cá nhân và Thông tư 111/2013/TT-BTC. Áp dụng cho thu nhập từ tiền lương, tiền công sau khi đã trừ các khoản giảm trừ:
+          Căn cứ theo Điều 22 Luật Thuế thu nhập cá nhân và Thông tư 111/2013/TT-BTC. Biểu thuế nạp trực tiếp từ CSDL theo cấu hình mới nhất của Cơ quan thuế:
         </p>
 
         <div className="overflow-x-auto border border-slate-200 rounded-xl">
@@ -196,33 +222,57 @@ export const FullBracketsModal: React.FC<{ isOpen: boolean; onClose: () => void 
                 <th className="py-2.5 px-3">BẬC</th>
                 <th className="py-2.5 px-3">PHẦN THU NHẬP NĂM</th>
                 <th className="py-2.5 px-3 text-center">THUẾ SUẤT</th>
-                <th className="py-2.5 px-3 text-right">SỐ THUẾ TÍNH THEO BẬC</th>
+                <th className="py-2.5 px-3 text-right">QUY ĐỔI / THÁNG</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">
-              {mockTaxData.progressiveBrackets.map((b) => (
-                <tr key={b.bracket} className={b.status === 'active' ? 'bg-emerald-50/40' : ''}>
-                  <td className="py-2.5 px-3 font-bold text-slate-800">Bậc {b.bracket}</td>
-                  <td className="py-2.5 px-3 text-slate-600">{b.range}</td>
-                  <td className="py-2.5 px-3 text-center font-semibold text-emerald-800">{b.rate}%</td>
-                  <td className="py-2.5 px-3 text-right font-mono font-medium text-slate-900">
-                    {formatVND(b.taxAmount)}
-                  </td>
-                </tr>
-              ))}
+              {displayBrackets
+                ? displayBrackets.map((b) => {
+                    const minM = b.min / 1000000;
+                    const maxM = b.max !== null ? b.max / 1000000 : null;
+                    const rangeYearText = maxM !== null
+                      ? `Từ ${(minM * 12).toLocaleString()} tr đến ${(maxM * 12).toLocaleString()} tr/năm`
+                      : `Trên ${(minM * 12).toLocaleString()} tr/năm`;
+                    const rangeMonthText = maxM !== null
+                      ? `${minM} tr - ${maxM} tr/tháng`
+                      : `> ${minM} tr/tháng`;
+
+                    return (
+                      <tr key={b.bracket} className="hover:bg-slate-50/60 transition-colors">
+                        <td className="py-2.5 px-3 font-bold text-slate-800">Bậc {b.bracket}</td>
+                        <td className="py-2.5 px-3 text-slate-700 font-medium">{rangeYearText}</td>
+                        <td className="py-2.5 px-3 text-center font-bold text-emerald-700">{b.rate}%</td>
+                        <td className="py-2.5 px-3 text-right font-mono text-slate-500 text-[11px]">
+                          {rangeMonthText}
+                        </td>
+                      </tr>
+                    );
+                  })
+                : mockTaxData.progressiveBrackets.map((b) => (
+                    <tr key={b.bracket} className={b.status === 'active' ? 'bg-emerald-50/40' : ''}>
+                      <td className="py-2.5 px-3 font-bold text-slate-800">Bậc {b.bracket}</td>
+                      <td className="py-2.5 px-3 text-slate-600">{b.range}</td>
+                      <td className="py-2.5 px-3 text-center font-semibold text-emerald-800">{b.rate}%</td>
+                      <td className="py-2.5 px-3 text-right font-mono font-medium text-slate-900">
+                        {formatVND(b.taxAmount)}
+                      </td>
+                    </tr>
+                  ))}
             </tbody>
           </table>
         </div>
 
         <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 flex justify-between items-center text-xs">
-          <span className="font-semibold text-slate-700">Tổng thuế phải nộp cả năm:</span>
-          <span className="font-bold text-[#046a4e] text-sm">58.400.000 đ</span>
+          <span className="font-semibold text-slate-700">Trạng thái đồng bộ:</span>
+          <span className="font-bold text-[#046a4e] text-xs">
+            {isLoading ? 'Đang cập nhật từ máy chủ...' : 'Đã đồng bộ thời gian thực từ CSDL'}
+          </span>
         </div>
 
         <div className="flex justify-end pt-2">
           <button
             onClick={onClose}
-            className="px-4 py-2 bg-[#046a4e] text-white font-medium rounded-xl hover:bg-[#03543e]"
+            className="px-4 py-2 bg-[#046a4e] text-white font-medium rounded-xl hover:bg-[#03543e] cursor-pointer"
           >
             Đóng
           </button>

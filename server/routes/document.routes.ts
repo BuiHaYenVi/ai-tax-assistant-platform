@@ -49,6 +49,18 @@ router.get(
 );
 
 /**
+ * @route   GET /api/documents/:id/file
+ * @desc    Xem trước tệp tin chứng từ gốc (inline stream PDF, PNG, JPG) với RLS
+ * @access  Private (Bearer Token required)
+ */
+router.get(
+  '/:id/file',
+  authMiddleware,
+  dbSessionMiddleware,
+  documentController.getFile
+);
+
+/**
  * @route   PUT /api/documents/:id/confirm
  * @desc    Xác nhận số liệu đối soát chính thức (chuyển sang verified_manual)
  * @access  Private (Bearer Token required)
@@ -58,6 +70,18 @@ router.put(
   authMiddleware,
   dbSessionMiddleware,
   documentController.confirm
+);
+
+/**
+ * @route   POST /api/documents/:id/sync-taxpayer
+ * @desc    Đồng bộ có chọn lọc các trường thông tin cá nhân từ chứng từ vào hồ sơ User
+ * @access  Private (Bearer Token required)
+ */
+router.post(
+  '/:id/sync-taxpayer',
+  authMiddleware,
+  dbSessionMiddleware,
+  documentController.syncTaxpayerProfile
 );
 
 /**

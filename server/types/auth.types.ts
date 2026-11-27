@@ -153,3 +153,19 @@ export interface ChangePasswordDto {
   oldPassword: string;
   newPassword: string;
 }
+
+/**
+ * DTO yêu cầu gửi mã OTP quên mật khẩu
+ */
+export interface ForgotPasswordRequestDto {
+  email: string;
+}
+
+/**
+ * DTO đặt lại mật khẩu mới bằng OTP
+ */
+export interface ResetPasswordRequestDto {
+  email: string;
+  otpCode: string;
+  newPassword: string;
+}

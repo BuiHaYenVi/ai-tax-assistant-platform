@@ -14,9 +14,9 @@ export class AuditController {
    * Tính thử nhanh số thuế TNCN và bảng kê 7 bậc (không lưu database)
    * Trả về: HTTP 200 OK
    */
-  public calculate(req: Request, res: Response, next: NextFunction): void {
+  public async calculate(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const result = auditService.calculateQuickTax(req.body);
+      const result = await auditService.calculateQuickTax(req.body, req.dbClient);
 
       const response: ApiResponse = {
         success: true,
