@@ -3,13 +3,27 @@
 // Hệ thống: ThuTra TNCN - Giai đoạn 2
 // ==============================================================================
 
-import { Router } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import { documentController } from '../controllers/document.controller';
 import { authMiddleware } from '../middlewares/auth.middleware';
 import { dbSessionMiddleware } from '../middlewares/db-session.middleware';
 import { uploadDocumentMiddleware } from '../config/multer.config';
+import { ocrParserService } from '../services/ocr-parser.service';
 
 const router = Router();
+
+/**
+ * @route   POST /api/documents/parse-payslip
+ * @desc    Bóc tách nhanh dữ liệu thu nhập từ nội dung text email payslip / chứng từ
+ */
+router.post('/parse-payslip', authMiddleware, (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const parsed = ocrParserService.parsePayslipText(req.body?.rawText);
+    res.status(200).json({ success: true, statusCode: 200, message: 'Đã bóc tách dữ liệu thu nhập từ payslip.', data: parsed });
+  } catch (err) {
+    next(err);
+  }
+});
 
 /**
  * @route   POST /api/documents/upload

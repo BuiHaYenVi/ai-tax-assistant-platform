@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Plus, Wallet } from 'lucide-react';
 import { StepHeader } from './StepHeader';
 import { OcrUploader, type OcrExtractedResult } from './OcrUploader';
+import { PayslipQuickParserCard } from './PayslipQuickParserCard';
 import { IncomeSourceItemCard } from './IncomeSourceItemCard';
 import { RealtimeTaxSidebar } from './RealtimeTaxSidebar';
 import { WizardFooter } from './WizardFooter';
@@ -302,6 +303,23 @@ export const WizardStep2Page: React.FC<WizardStep2PageProps> = ({
                   alert('Vui lòng quét mã QR trên màn hình bằng ứng dụng eTax Mobile');
                 }}
                 onEditExtracted={handleOcrScanSuccess}
+              />
+
+              <PayslipQuickParserCard
+                onApplyParsed={async (parsed) => {
+                  const targetProfileId = activeProfile?.id || (await createNewProfile(parsed.taxYear)).id;
+                  await addIncomeSource({
+                    profileId: targetProfileId,
+                    category: parsed.category,
+                    payerName: parsed.payerName,
+                    payerMst: parsed.payerMst || '0000000000',
+                    workingMonthsCount: parsed.workingMonths,
+                    totalIncomeGross: parsed.grossIncome,
+                    totalTaxableIncome: parsed.grossIncome,
+                    taxWithheld: parsed.taxWithheld,
+                    insuranceDeduction: parsed.insuranceDeduction,
+                  });
+                }}
               />
 
               {/* Section: Danh mục nguồn thu nhập */}

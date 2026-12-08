@@ -7,12 +7,15 @@ import {
   HelpCircle, 
   ChevronDown,
   Menu,
-  X
+  X,
+  Crown,
+  CalendarClock
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useNotifications } from '../../contexts/ToastContext';
 import { NotificationDropdown } from './NotificationDropdown';
 import { Sidebar } from './Sidebar';
+import { capstoneApi, type DeadlineReminderDto, type UserSubscriptionDto } from '../../services/capstone.api';
 import type { ScreenType } from '../../App';
 
 interface HeaderProps {
@@ -47,6 +50,19 @@ export const Header: React.FC<HeaderProps> = ({
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
   const [isNotificationOpen, setIsNotificationOpen] = useState(false);
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
+  const [isReminderOpen, setIsReminderOpen] = useState(false);
+  const [reminders, setReminders] = useState<DeadlineReminderDto[]>([]);
+  const [subscription, setSubscription] = useState<UserSubscriptionDto | null>(null);
+
+  React.useEffect(() => {
+    if (!user) return;
+    capstoneApi.getReminders().then((r) => {
+      if (r.success && Array.isArray(r.data)) setReminders(r.data);
+    }).catch(() => {});
+    capstoneApi.getMySubscription().then((r) => {
+      if (r.success && r.data?.subscription) setSubscription(r.data.subscription);
+    }).catch(() => {});
+  }, [user]);
 
   const getInitials = (name?: string) => {
     if (!name) return 'TT';
@@ -219,6 +235,65 @@ export const Header: React.FC<HeaderProps> = ({
 
       {/* Right: Notifications & User profile */}
       <div className="flex items-center gap-3">
+        {subscription && (
+          <span
+            className={`hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+              subscription.plan_type === 'pro_yearly' && subscription.status === 'active'
+                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                : 'bg-slate-100 text-slate-700 border-slate-200'
+            }`}
+          >
+            <Crown className="w-3 h-3 text-amber-600" />
+            {subscription.plan_type === 'pro_yearly' && subscription.status === 'active'
+              ? 'PRO'
+              : `Free ${subscription.free_audits_used}/${subscription.free_audits_limit}`}
+          </span>
+        )}
+
+        {/* Deadline Reminders (31/3 & 30/4) */}
+        <div className="relative">
+          <button
+            type="button"
+            aria-label="Lịch nhắc Deadline quyết toán"
+            onClick={() => setIsReminderOpen(!isReminderOpen)}
+            className="p-2 rounded-xl text-slate-500 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+            title="Cảnh báo Deadline 31/03 & 30/04"
+          >
+            <CalendarClock className="w-4 h-4" />
+          </button>
+          {isReminderOpen && (
+            <div className="absolute right-0 mt-2 w-80 bg-white rounded-xl shadow-lg border border-slate-200/90 p-3 z-50">
+              <div className="text-xs font-bold text-slate-800 pb-2 mb-2 border-b border-slate-100 flex items-center gap-1.5">
+                <CalendarClock className="w-3.5 h-3.5 text-emerald-700" />
+                Cảnh báo Deadline Quyết toán
+              </div>
+              <div className="space-y-2 max-h-60 overflow-y-auto">
+                {reminders.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-2">Không có lịch nhắc mới.</p>
+                ) : (
+                  reminders.map((rem) => (
+                    <div
+                      key={rem.id}
+                      onClick={() => {
+                        if (!rem.isRead) {
+                          capstoneApi.markReminderRead(rem.id).catch(() => {});
+                          setReminders((prev) => prev.map((x) => (x.id === rem.id ? { ...x, isRead: true } : x)));
+                        }
+                      }}
+                      className={`p-2 rounded-lg border text-xs cursor-pointer ${
+                        rem.isRead ? 'bg-slate-50 border-slate-100 text-slate-600' : 'bg-amber-50/70 border-amber-200 text-slate-800'
+                      }`}
+                    >
+                      <div className="font-semibold">{rem.title}</div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">{rem.message}</div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
         {/* Notification Bell with Dropdown */}
         <div className="relative">
           <button 

@@ -27,7 +27,8 @@ import {
   Trash2,
   Upload,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  Crown
 } from 'lucide-react';
 import type {
   AdminRule,
@@ -39,6 +40,8 @@ import {
   defaultTaxParameters
 } from '../data/mockAdminRules';
 import { adminApi } from '../services/admin.api';
+import { useAuth } from '../contexts/AuthContext';
+import { AdminSubscriptionsTab } from '../components/admin/AdminSubscriptionsTab';
 import type { ScreenType } from '../App';
 import type { AuditLogItemDto, DynamicTaxBracket } from '../types/business.types';
 
@@ -57,8 +60,9 @@ interface AdminPageProps {
 }
 
 export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
-  // 1. Tab State - 4 separate, distinct tabs
-  const [activeTab, setActiveTab] = useState<'rules' | 'parameters' | 'knowledge' | 'privacy'>('rules');
+  const { user } = useAuth();
+  // 1. Tab State - 5 tabs (Tab 5 chỉ hiển thị cho super_admin)
+  const [activeTab, setActiveTab] = useState<'rules' | 'parameters' | 'knowledge' | 'privacy' | 'subscriptions'>('rules');
 
   // 2. Rules List State
   const [rules, setRules] = useState<AdminRule[]>(initialAdminRules);
@@ -1055,6 +1059,22 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
           <span>4. Giám sát & Quyền riêng tư (Masked Log)</span>
           <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"></span>
         </button>
+
+        {/* Tab 5: Quản trị Gói Pro & Lượt dùng (Chỉ Super Admin) */}
+        {user?.role === 'super_admin' && (
+          <button
+            type="button"
+            onClick={() => setActiveTab('subscriptions')}
+            className={`flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition-all cursor-pointer whitespace-nowrap flex-1 text-center ${
+              activeTab === 'subscriptions'
+                ? 'bg-[#046a4e] text-white shadow-sm ring-1 ring-[#046a4e]/20'
+                : 'bg-white/80 hover:bg-white text-slate-700 hover:text-slate-900 border border-slate-200/60'
+            }`}
+          >
+            <Crown className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'subscriptions' ? 'text-amber-300' : 'text-amber-600'}`} />
+            <span>5. Gói Pro & Lượt dùng</span>
+          </button>
+        )}
       </nav>
 
       {/* ========================================================
@@ -2495,6 +2515,10 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
             </div>
           </div>
         </section>
+      )}
+
+      {activeTab === 'subscriptions' && user?.role === 'super_admin' && (
+        <AdminSubscriptionsTab />
       )}
 
       {/* ========================================================

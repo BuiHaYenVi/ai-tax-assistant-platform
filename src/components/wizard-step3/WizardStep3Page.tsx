@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Step3Header } from './Step3Header';
 import { TaxRefundBanner } from './TaxRefundBanner';
+import { SubscriptionUpgradeBanner } from './SubscriptionUpgradeBanner';
 import { RuleEngineWarnings } from './RuleEngineWarnings';
 import { InteractiveTaxSimulator } from './InteractiveTaxSimulator';
 import { AiTaxOptimizationCard } from './AiTaxOptimizationCard';
@@ -260,6 +261,9 @@ export const WizardStep3Page: React.FC<WizardStep3PageProps> = ({
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             {/* Left Column (Main Results, Rules, AI Optimization, Export XML) ~65% */}
             <div className="lg:col-span-8 space-y-4">
+              {/* Part 0: Freemium Quota & Pro Upgrade Banner */}
+              <SubscriptionUpgradeBanner />
+
               {/* Part 1: Tax Refund Verdict & Authority Locator */}
               <TaxRefundBanner auditRunId={auditRunId} />
 

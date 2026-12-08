@@ -3,11 +3,12 @@
 // Hệ thống: ThuTra TNCN
 // ==============================================================================
 
-import { Router } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import { authController } from '../controllers/auth.controller';
 import { authMiddleware } from '../middlewares/auth.middleware';
 import { dbSessionMiddleware } from '../middlewares/db-session.middleware';
 import { validateLoginRequest } from '../middlewares/validation.middleware';
+import { otpService } from '../services/otp.service';
 
 const router = Router();
 
@@ -66,5 +67,25 @@ router.get('/me', authMiddleware, dbSessionMiddleware, authController.getMe);
  * @access  Private (Bearer Token required)
  */
 router.post('/logout', authMiddleware, authController.logout);
+
+router.post('/otp/send', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { email, purpose } = req.body;
+    const result = await otpService.sendOtp(email, purpose || 'verify_email');
+    res.status(200).json({ success: true, statusCode: 200, message: 'Đã gửi mã xác thực OTP.', data: result });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/otp/verify', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { email, otp, purpose } = req.body;
+    const result = await otpService.verifyOtp(email, otp, purpose || 'verify_email');
+    res.status(200).json({ success: true, statusCode: 200, message: 'Xác thực OTP thành công.', data: result });
+  } catch (err) {
+    next(err);
+  }
+});
 
 export const authRouter = router;

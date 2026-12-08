@@ -20,11 +20,12 @@ import {
   AuditStatus 
 } from '../types/audit.types';
 import type { UserContext } from '../types/auth.types';
-import { 
-  NotFoundError, 
-  ForbiddenError, 
-  ValidationError 
+import {
+  NotFoundError,
+  ForbiddenError,
+  ValidationError
 } from '../errors/app-error';
+import { subscriptionService } from './subscription.service';
 
 export class AuditService {
   /**
@@ -190,6 +191,9 @@ export class AuditService {
         'Cán bộ quản lý (admin_manager) chỉ có quyền xem báo cáo thẩm tra ở chế độ chỉ đọc, không thể kích hoạt chạy lại hoặc sửa đổi kết quả thẩm tra tự động.'
       );
     }
+
+    // 1.5 Kiểm tra hạn mức Freemium (3 lượt miễn phí, chặn cứng từ lượt thứ 4 nếu chưa có gói Pro)
+    await subscriptionService.checkAndConsumeAuditQuota(client, user.id, user.role);
 
     // 2. Truy vấn dữ liệu đầy đủ của hồ sơ thuế (RLS kiểm soát trực tiếp)
     const profileData = await auditRepository.getTaxProfileFullData(client, profileId);

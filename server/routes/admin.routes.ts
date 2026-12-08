@@ -3,11 +3,12 @@
 // Hệ thống: ThuTra TNCN - Giai đoạn 4.2
 // ==============================================================================
 
-import { Router } from 'express';
+import { Router, Request, Response, NextFunction } from 'express';
 import { adminController } from '../controllers/admin.controller';
 import { ragRouter } from './rag.routes';
 import { authMiddleware, requireRoles } from '../middlewares/auth.middleware';
 import { dbSessionMiddleware } from '../middlewares/db-session.middleware';
+import { subscriptionService, AdminSubscriptionAction } from '../services/subscription.service';
 
 const router = Router();
 
@@ -64,6 +65,56 @@ router.get(
   requireRoles('admin_manager', 'super_admin'),
   dbSessionMiddleware,
   adminController.getAuditLogs
+);
+
+/**
+ * @route   GET /api/admin/subscriptions
+ * @desc    [Super Admin] Xem danh sách trạng thái gói Pro/Free của người dùng
+ */
+router.get(
+  '/subscriptions',
+  authMiddleware,
+  requireRoles('super_admin'),
+  dbSessionMiddleware,
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const list = await subscriptionService.listAllSubscriptions(req.dbClient!);
+      res.status(200).json({ success: true, statusCode: 200, data: list });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * @route   POST /api/admin/subscriptions/:userId/manage
+ * @desc    [Super Admin] Bật/tắt Pro, khôi phục Pro hoặc reset lượt dùng (tuân thủ 4 ràng buộc an toàn)
+ */
+router.post(
+  '/subscriptions/:userId/manage',
+  authMiddleware,
+  requireRoles('super_admin'),
+  async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { userId } = req.params;
+      const { action, reason } = req.body as { action: AdminSubscriptionAction; reason: string };
+      const updated = await subscriptionService.adminManageSubscription(
+        req.user!,
+        userId as string,
+        action,
+        reason,
+        req.ip
+      );
+      res.status(200).json({
+        success: true,
+        statusCode: 200,
+        message: 'Đã cập nhật trạng thái gói người dùng và ghi nhật ký kiểm toán.',
+        data: updated,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
 );
 
 export const adminRouter = router;

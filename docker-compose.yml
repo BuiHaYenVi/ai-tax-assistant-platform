@@ -1,0 +1,63 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: thutra_postgres
+    environment:
+      POSTGRES_USER: ${PGUSER:-postgres}
+      POSTGRES_PASSWORD: ${PGPASSWORD:-2026}
+      POSTGRES_DB: ${PGDATABASE:-thutra_tncn}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./database/migrations:/docker-entrypoint-initdb.d:ro
+    networks:
+      - thutra-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d thutra_tncn"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: thutra_backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 5000
+      PGHOST: postgres
+      PGPORT: 5432
+      PGUSER: ${PGUSER:-postgres}
+      PGPASSWORD: ${PGPASSWORD:-2026}
+      PGDATABASE: ${PGDATABASE:-thutra_tncn}
+      JWT_SECRET: ${JWT_SECRET:-thutra_tncn_jwt_secure_access_secret_key_2026_!@#$}
+      REFRESH_TOKEN_SECRET: ${REFRESH_TOKEN_SECRET:-thutra_tncn_jwt_secure_refresh_secret_key_2026_!@#$}
+      CORS_ORIGIN: http://localhost
+    ports:
+      - "5000:5000"
+    networks:
+      - thutra-network
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    container_name: thutra_frontend
+    depends_on:
+      - backend
+    ports:
+      - "80:80"
+    networks:
+      - thutra-network
+
+volumes:
+  pgdata:
+
+networks:
+  thutra-network:
+    driver: bridge
