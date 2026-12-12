@@ -20,6 +20,10 @@ import {
   downloadSettlementPdfFile,
   renderSettlementReportToCanvases
 } from '../../../src/utils/pdfReportExporter';
+import {
+  resolveTaxSettlement,
+  resolveProfileObligation
+} from '../../../src/utils/taxSettlementUtils';
 import type { TaxSettlementExportData } from '../../../src/types/export.types';
 import { AuditSeverity, AuditStatus } from '../../../src/types/business.types';
 
@@ -352,6 +356,136 @@ async function runExportTestSuite() {
   assert(formatVndCurrency(14335000).includes('14.335.000'), 'Format 14.335.000 đ đúng phân cách hàng nghìn');
   assert(formatVndCurrency(0) === '0 đ', 'Format 0 đ');
   assert(formatVndCurrency(null) === '0 đ', 'Format null -> 0 đ');
+
+  // --------------------------------------------------------------------------
+  // Test 5: Không chèn dữ liệu mẫu cứng khi thông tin cá nhân NNT trống
+  // --------------------------------------------------------------------------
+  console.log('\n🔹 Test 5: Xuất XML & PDF khi hồ sơ NNT thiếu trường (không fallback dữ liệu mẫu)');
+  const emptyTaxpayerData: TaxSettlementExportData = {
+    ...mockExportData,
+    taxpayer: {
+      fullName: '',
+      mst: '',
+      cccd: '',
+      phone: '',
+      email: '',
+      address: '',
+      taxDepartmentCode: '',
+      taxDepartmentName: '',
+    },
+  };
+
+  const emptyXml = build02QttXml(emptyTaxpayerData);
+  const emptyXmlValidation = validateXmlSyntax(emptyXml);
+  assert(emptyXmlValidation.valid === true, 'XML với thông tin NNT trống vẫn hợp lệ cú pháp');
+  assert(emptyXml.includes('<mst></mst>'), 'Thẻ <mst> để trống khi user chưa có MST');
+  assert(emptyXml.includes('<tenNNT></tenNNT>'), 'Thẻ <tenNNT> để trống khi user chưa có họ tên');
+  assert(emptyXml.includes('<soCCCD></soCCCD>'), 'Thẻ <soCCCD> để trống khi user chưa có CCCD');
+  assert(emptyXml.includes('<dchiNNT></dchiNNT>'), 'Thẻ <dchiNNT> để trống khi user chưa có địa chỉ');
+  assert(emptyXml.includes('<dthoaiNNT></dthoaiNNT>'), 'Thẻ <dthoaiNNT> để trống khi user chưa có SĐT');
+  assert(!emptyXml.includes('0000000000'), 'Không chèn MST mẫu 0000000000 vào XML');
+  assert(!emptyXml.includes('8492019482'), 'Không chèn MST mẫu 8492019482 vào XML');
+  assert(!emptyXml.includes('Nguyễn Hoàng Nam'), 'Không chèn họ tên mẫu vào XML');
+  assert(!emptyXml.includes('Người nộp thuế'), 'Không chèn fallback "Người nộp thuế" vào XML');
+  assert(!emptyXml.includes('Cục Thuế TP Hồ Chí Minh'), 'Không chèn fallback tên CQT mẫu vào XML');
+
+  const emptyHtml = buildSettlementReportHtml(emptyTaxpayerData, false);
+  assert(!emptyHtml.includes('Chưa cấp'), 'Báo cáo HTML không tự chèn chuỗi fallback "Chưa cấp"');
+  assert(!emptyHtml.includes('8492019482'), 'Báo cáo HTML không tự chèn MST mẫu 8492019482');
+  assert(!emptyHtml.includes('079090001234'), 'Báo cáo HTML không tự chèn CCCD mẫu');
+  assert(!emptyHtml.includes('0909123456'), 'Báo cáo HTML không tự chèn SĐT mẫu');
+  assert(!emptyHtml.includes('Nguyễn Hoàng Nam'), 'Báo cáo HTML không tự chèn họ tên mẫu');
+  assert(!emptyHtml.includes('TP. Hồ Chí Minh'), 'Báo cáo HTML không tự chèn địa chỉ/CQT mẫu');
+
+  const emptyXmlFileName = get02QttXmlFileName(emptyTaxpayerData.taxpayer, 2024);
+  assert(emptyXmlFileName === 'ToKhai_02_QTT_TNCN_CA_NHAN_2024.xml', 'Tên file XML dự phòng CA_NHAN an toàn khi thiếu MST/CCCD');
+
+  // --------------------------------------------------------------------------
+  // Test 6: Quy ước dấu & Kết luận nghĩa vụ thuế (Phải nộp thêm vs Được hoàn lại)
+  // --------------------------------------------------------------------------
+  console.log('\n🔹 Test 6: Quy ước dấu & Kết luận nghĩa vụ thuế (taxPayable vs taxRefund)');
+
+  // 6A. Thuế 7 bậc > Thuế đã khấu trừ (Case thực tế: 1.156.218.880 > 51.560.000)
+  const payableCase = resolveTaxSettlement({
+    taxLiability: 1156218880,
+    taxDeducted: 51560000,
+    isExemptUnder50k: false,
+  });
+  assert(payableCase.status === 'payable', '6A. Trạng thái phải là payable khi thuế 7 bậc > đã khấu trừ');
+  assert(payableCase.taxPayable === 1104658880, '6A. Số thuế phải nộp thêm dương 1.104.658.880 đ');
+  assert(payableCase.taxRefund === 0, '6A. Số thuế được hoàn lại phải bằng 0');
+
+  // Kiểm tra hàm resolveProfileObligation khi đọc từ financialSummary của DB (taxBalance > 0 là nộp thêm)
+  const dbPayableCase = resolveProfileObligation(null, {
+    taxPayable: 1156218880,
+    taxWithheldTotal: 51560000,
+    isExemptUnder50k: false,
+  });
+  assert(dbPayableCase.status === 'payable', '6A-DB. Không đảo nhầm taxBalance dương thành hoàn thuế');
+  assert(dbPayableCase.taxPayable === 1104658880 && dbPayableCase.taxRefund === 0, '6A-DB. taxPayable = 1.104.658.880 và taxRefund = 0');
+
+  // Kiểm tra xuất PDF & XML cho trường hợp phải nộp thêm (kể cả khi caller truyền nhầm taxRefund > 0)
+  const payableExportData: TaxSettlementExportData = {
+    ...mockExportData,
+    incomeSources: [
+      {
+        ...mockExportData.incomeSources[0],
+        totalIncomeGross: 3600000000,
+        totalTaxableIncome: 3600000000,
+        taxWithheld: 51560000,
+      },
+    ],
+    financial: {
+      ...mockExportData.financial,
+      grossIncome: 3600000000,
+      taxableIncome: 3420000000,
+      taxLiability: 1156218880,
+      taxDeducted: 51560000,
+      taxRefund: 1104658880, // Giả lập caller truyền sai dấu
+      taxPayable: 1104658880,
+      isExemptUnder50k: false,
+    },
+  };
+
+  const payableHtml = buildSettlementReportHtml(payableExportData, false);
+  assert(payableHtml.includes('PHẢI NỘP THÊM: 1.104.658.880 đ'), '6A-PDF. Báo cáo PDF kết luận PHẢI NỘP THÊM: 1.104.658.880 đ');
+  assert(!payableHtml.includes('ĐƯỢC HOÀN LẠI'), '6A-PDF. Không được kết luận nhầm thành ĐƯỢC HOÀN LẠI');
+  assert(!payableHtml.includes('-1.104.658.880'), '6A-PDF. Không hiển thị số âm -1.104.658.880');
+
+  const payableXml = build02QttXml(payableExportData);
+  assert(payableXml.includes('<ct44>0</ct44>'), '6A-XML. Chỉ tiêu [44] hoàn thuế bằng 0');
+  assert(payableXml.includes('<ct47>1104658880</ct47>'), '6A-XML. Chỉ tiêu [47] nộp thêm bằng 1104658880');
+
+  // 6B. Thuế đã khấu trừ > Thuế 7 bậc (Được hoàn lại)
+  const refundCase = resolveTaxSettlement({
+    taxLiability: 20665000,
+    taxDeducted: 35000000,
+    isExemptUnder50k: false,
+  });
+  assert(refundCase.status === 'refund', '6B. Trạng thái phải là refund khi đã khấu trừ > thuế 7 bậc');
+  assert(refundCase.taxRefund === 14335000, '6B. Số được hoàn lại dương 14.335.000 đ');
+  assert(refundCase.taxPayable === 0, '6B. Số thuế phải nộp thêm bằng 0');
+
+  // 6C. Hai bên bằng nhau (Cân bằng nghĩa vụ thuế)
+  const balancedCase = resolveTaxSettlement({
+    taxLiability: 50000000,
+    taxDeducted: 50000000,
+    isExemptUnder50k: false,
+  });
+  assert(balancedCase.status === 'balanced', '6C. Trạng thái balanced khi hai bên bằng nhau');
+  assert(balancedCase.taxRefund === 0 && balancedCase.taxPayable === 0, '6C. Cả taxRefund và taxPayable đều bằng 0');
+
+  const balancedHtml = buildSettlementReportHtml({
+    ...mockExportData,
+    financial: {
+      ...mockExportData.financial,
+      taxLiability: 50000000,
+      taxDeducted: 50000000,
+      taxRefund: 0,
+      taxPayable: 0,
+    },
+  }, false);
+  assert(balancedHtml.includes('ĐÃ HOÀN TẤT (Số thuế phát sinh bằng 0 đ)'), '6C-PDF. Báo cáo PDF kết luận ĐÃ HOÀN TẤT khi cân bằng');
 
   console.log('\n======================================================');
   console.log(`🎉 TẤT CẢ ${passedTests}/${totalTests} BÀI TEST XUẤT XML & BÁO CÁO PDF ĐÃ PASS 100%!`);

@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { useTaxFiling } from '../../contexts/TaxFilingContext';
 import { adminApi } from '../../services/admin.api';
+import { resolveTaxSettlement } from '../../utils/taxSettlementUtils';
 
 interface RealtimeTaxSidebarProps {
   onViewTaxFormula?: () => void;
@@ -83,12 +84,14 @@ export const RealtimeTaxSidebar: React.FC<RealtimeTaxSidebarProps> = ({
   };
 
   const taxPayable = calculateProgressiveTax(assessableIncome);
-
-  // Chênh lệch: Số tạm nộp - Số thực tế phải nộp
-  const taxBalance = totalTaxWithheldToDate - taxPayable;
-  const isRefund = taxBalance > 0;
-  const isPayMore = taxBalance < 0;
-  const isBalanced = taxBalance === 0;
+  const obligation = resolveTaxSettlement({
+    taxLiability: taxPayable,
+    taxDeducted: totalTaxWithheldToDate,
+  });
+  const isRefund = obligation.status === 'refund';
+  const isPayMore = obligation.status === 'payable' || obligation.status === 'exempt';
+  const isBalanced = obligation.status === 'balanced';
+  const displayAmount = isRefund ? obligation.taxRefund : isPayMore ? (taxPayable - totalTaxWithheldToDate) : 0;
 
   return (
     <div className="space-y-4">
@@ -130,8 +133,7 @@ export const RealtimeTaxSidebar: React.FC<RealtimeTaxSidebarProps> = ({
                 ? 'text-amber-700' 
                 : 'text-slate-800'
           }`}>
-            {isRefund && '+'}
-            {formatCurrency(taxBalance)} VNĐ
+            {formatCurrency(displayAmount)} VNĐ
           </div>
 
           <div>

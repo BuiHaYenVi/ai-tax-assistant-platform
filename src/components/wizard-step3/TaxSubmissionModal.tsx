@@ -22,8 +22,8 @@ export interface TaxSubmissionModalProps {
 export const TaxSubmissionModal: React.FC<TaxSubmissionModalProps> = ({
   isOpen,
   onClose,
-  fileName = 'to-khai-02-QTT-TNCN-2024-8492019381.xml',
-  taxOffice = 'Chi cục Thuế Q. Bình Thạnh',
+  fileName = 'ToKhai_02_QTT_TNCN.xml',
+  taxOffice = '',
   onDownloadXml
 }) => {
   const { toast } = useToast();
@@ -62,8 +62,8 @@ export const TaxSubmissionModal: React.FC<TaxSubmissionModalProps> = ({
 <HDon xmlns="http://kekhaithue.gdt.gov.vn/TKhai/02_QTT_TNCN_2024">
   <ThongTinChung>
     <KyTinhThue>${taxYear}</KyTinhThue>
-    <MST>${user?.mst || '8492019482'}</MST>
-    <TenNNT>${user?.fullName || 'Người nộp thuế'}</TenNNT>
+    <MST>${user?.mst?.trim() || ''}</MST>
+    <TenNNT>${user?.fullName?.trim() || ''}</TenNNT>
     <CoQuanThue>${taxOffice}</CoQuanThue>
     <TongThuNhapChiuThue>${gross}</TongThuNhapChiuThue>
     <TongCacKhoanGiamTru>${deductions}</TongCacKhoanGiamTru>

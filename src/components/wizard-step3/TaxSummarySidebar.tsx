@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { ShieldCheck, ChevronDown, ChevronUp, Layers } from 'lucide-react';
 import { useTaxFiling } from '../../contexts/TaxFilingContext';
 import { adminApi } from '../../services/admin.api';
+import { resolveProfileObligation } from '../../utils/taxSettlementUtils';
 
 const formatVndMoney = (val?: number | null): string => {
   if (val === undefined || val === null || isNaN(val)) return '0 đ';
@@ -40,13 +41,14 @@ export const TaxSummarySidebar: React.FC = () => {
   const totalDeductions = calc?.totalDeductions ?? (personalDeduction + dependentDeduction + insuranceDeduction + charityDeduction);
   
   const taxableIncome = calc?.taxableIncome ?? summary?.assessableIncome ?? Math.max(0, totalIncome - totalDeductions);
-  const calculatedTax = calc?.taxLiability ?? summary?.taxPayable ?? 0;
-  const withheldTax = calc?.taxDeducted ?? summary?.taxWithheldTotal ?? 0;
-
-  const refundAmount = calc ? calc.taxRefund : (withheldTax > calculatedTax ? withheldTax - calculatedTax : 0);
-  const payableAmount = calc ? calc.taxPayable : (calculatedTax > withheldTax ? calculatedTax - withheldTax : 0);
-  const isRefund = refundAmount > 0;
-  const isDue = payableAmount > 0;
+  const obligation = resolveProfileObligation(calc, summary);
+  const calculatedTax = obligation.taxLiability;
+  const withheldTax = obligation.taxDeducted;
+  const refundAmount = obligation.taxRefund;
+  const payableAmount = obligation.taxPayable;
+  const isRefund = obligation.status === 'refund';
+  const isDue = obligation.status === 'payable';
+  const isExempt = obligation.status === 'exempt';
 
   // Chi tiết 7 bậc thuế lũy tiến
   const bracketDetails = calc?.bracketDetails || [];
@@ -180,6 +182,8 @@ export const TaxSummarySidebar: React.FC = () => {
                   ? 'SỐ THUẾ ĐƯỢC HOÀN:'
                   : isDue
                   ? 'SỐ THUẾ PHẢI NỘP THÊM:'
+                  : isExempt
+                  ? 'MIỄN NỘP THÊM THUẾ:'
                   : 'CÂN BẰNG NGHĨA VỤ THUẾ:'}
               </span>
               <span className="text-[10px] text-slate-500">
@@ -187,14 +191,16 @@ export const TaxSummarySidebar: React.FC = () => {
                   ? 'Kho Bạc Nhà Nước hoàn trả'
                   : isDue
                   ? 'Nộp vào Ngân sách Nhà Nước'
+                  : isExempt
+                  ? 'Được miễn theo Nghị định 126/2020'
                   : 'Không phát sinh chênh lệch'}
               </span>
             </div>
             <div className="text-lg font-extrabold font-mono">
               {isRefund
-                ? `+${formatVndMoney(refundAmount)}`
+                ? formatVndMoney(refundAmount)
                 : isDue
-                ? `-${formatVndMoney(payableAmount)}`
+                ? formatVndMoney(payableAmount)
                 : '0 đ'}
             </div>
           </div>

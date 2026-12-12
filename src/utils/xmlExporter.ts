@@ -4,6 +4,7 @@
 // ==============================================================================
 
 import type { TaxSettlementExportData } from '../types/export.types';
+import { resolveTaxSettlement } from './taxSettlementUtils';
 
 /**
  * Thoát các ký tự đặc biệt theo chuẩn XML để chống lỗi cú pháp XML và chèn mã độc
@@ -88,12 +89,11 @@ export function build02QttXml(data: TaxSettlementExportData): string {
     currentDate.getMonth() + 1
   ).padStart(2, '0')}/${currentDate.getFullYear()}`;
 
-  // Chuẩn hóa MST hoặc CCCD làm định danh chính
-  const mst = taxpayer.mst?.trim() || taxpayer.cccd?.trim() || '0000000000';
+  const mst = taxpayer.mst?.trim() || '';
   const cccd = taxpayer.cccd?.trim() || '';
-  const fullName = taxpayer.fullName?.trim() || 'Người nộp thuế';
-  const taxOfficeName = taxpayer.taxDepartmentName || 'Cục Thuế TP Hồ Chí Minh';
-  const taxOfficeCode = taxpayer.taxDepartmentCode || '701';
+  const fullName = taxpayer.fullName?.trim() || '';
+  const taxOfficeName = taxpayer.taxDepartmentName?.trim() || '';
+  const taxOfficeCode = taxpayer.taxDepartmentCode?.trim() || '';
 
   // 1. Đồng bộ số liệu giữa Bảng kê Nguồn thu nhập và Chỉ tiêu chính
   const totalWithheldFromSources = incomeSources.reduce(
@@ -134,11 +134,17 @@ export function build02QttXml(data: TaxSettlementExportData): string {
   const ct29 = formatXmlNumber(financial.charityDeduction);
   const ct30 = formatXmlNumber(effectiveInsuranceDeduction);
   const ct30b = formatXmlNumber(financial.voluntaryPensionDeduction);
+  const obligation = resolveTaxSettlement({
+    taxLiability: financial.taxLiability,
+    taxDeducted: effectiveTaxDeducted,
+    isExemptUnder50k: financial.isExemptUnder50k,
+  });
+
   const ct31 = formatXmlNumber(financial.taxableIncome);
   const ct32 = formatXmlNumber(financial.taxLiability);
   const ct36 = formatXmlNumber(effectiveTaxDeducted);
-  const ct44 = formatXmlNumber(financial.taxRefund);
-  const ct47 = formatXmlNumber(financial.taxPayable);
+  const ct44 = formatXmlNumber(obligation.taxRefund);
+  const ct47 = formatXmlNumber(obligation.taxPayable);
 
   // Sinh danh sách Bảng kê nguồn thu nhập / tổ chức chi trả
   const incomeItemsXml = incomeSources
@@ -242,7 +248,7 @@ export function build02QttXml(data: TaxSettlementExportData): string {
     <ct36>${ct36}</ct36>
     <ct44>${ct44}</ct44>
     <ct47>${ct47}</ct47>
-    <mienNopThemDuoi50k>${financial.isExemptUnder50k ? '1' : '0'}</mienNopThemDuoi50k>
+    <mienNopThemDuoi50k>${obligation.isExemptUnder50k ? '1' : '0'}</mienNopThemDuoi50k>
   </CTieuTKhaiChinh>
   <BangKe02_1BK>
     <soLuongNPT>${dependents.length}</soLuongNPT>

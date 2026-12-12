@@ -6,6 +6,7 @@
 import type { TaxSettlementExportData } from '../types/export.types';
 import { jsPDF } from 'jspdf';
 import { cleanPayerName } from './xmlExporter';
+import { resolveTaxSettlement } from './taxSettlementUtils';
 
 /**
  * Định dạng tiền tệ tiếng Việt (VNĐ)
@@ -91,14 +92,20 @@ export function buildSettlementReportHtml(data: TaxSettlementExportData, include
     })
     .join('');
 
-  const isRefund = financial.taxRefund > 0;
+  const obligation = resolveTaxSettlement({
+    taxLiability: financial.taxLiability,
+    taxDeducted: financial.taxDeducted,
+    isExemptUnder50k: financial.isExemptUnder50k,
+  });
+
+  const isRefund = obligation.status === 'refund';
   const verdictText = isRefund
-    ? `ĐƯỢC HOÀN LẠI: ${formatVndCurrency(financial.taxRefund)}`
-    : financial.taxPayable > 0
-      ? financial.isExemptUnder50k
-        ? `PHẢI NỘP THÊM: 0 đ (Được miễn nộp số thuế phát sinh ${formatVndCurrency(financial.taxPayable)} theo Nghị định 126/2020/NĐ-CP)`
-        : `PHẢI NỘP THÊM: ${formatVndCurrency(financial.taxPayable)}`
-      : 'ĐÃ HOÀN TẤT (Số thuế phát sinh bằng 0 đ)';
+    ? `ĐƯỢC HOÀN LẠI: ${formatVndCurrency(obligation.taxRefund)}`
+    : obligation.status === 'exempt'
+      ? `PHẢI NỘP THÊM: 0 đ (Được miễn nộp số thuế phát sinh ${formatVndCurrency(obligation.exemptTaxAmount)} theo Nghị định 126/2020/NĐ-CP)`
+      : obligation.status === 'payable'
+        ? `PHẢI NỘP THÊM: ${formatVndCurrency(obligation.taxPayable)}`
+        : 'ĐÃ HOÀN TẤT (Số thuế phát sinh bằng 0 đ)';
 
   const printButtonHtml = includePrintButton ? `
   <!-- Nút In / Lưu PDF khi xem trên trình duyệt -->
@@ -109,11 +116,20 @@ export function buildSettlementReportHtml(data: TaxSettlementExportData, include
     </button>
   </div>` : '';
 
+  const fullName = taxpayer.fullName?.trim() || '';
+  const mst = taxpayer.mst?.trim() || '';
+  const cccd = taxpayer.cccd?.trim() || '';
+  const phone = taxpayer.phone?.trim() || '';
+  const email = taxpayer.email?.trim() || '';
+  const address = taxpayer.address?.trim() || '';
+  const taxDepartmentName = taxpayer.taxDepartmentName?.trim() || '';
+  const contactText = [phone, email].filter(Boolean).join(' / ');
+
   return `<!DOCTYPE html>
 <html lang="vi">
 <head>
   <meta charset="UTF-8">
-  <title>Phiếu Tổng Hợp Giải Trình Quyết Toán Thuế TNCN - ${taxpayer.fullName}</title>
+  <title>Phiếu Tổng Hợp Giải Trình Quyết Toán Thuế TNCN${fullName ? ` - ${fullName}` : ''}</title>
   <style>
     @page {
       size: A4;
@@ -274,27 +290,27 @@ export function buildSettlementReportHtml(data: TaxSettlementExportData, include
   <div class="info-grid">
     <div class="info-item">
       <span class="info-label">Họ và tên:</span>
-      <span class="info-value">${taxpayer.fullName}</span>
+      <span class="info-value">${fullName}</span>
     </div>
     <div class="info-item">
       <span class="info-label">Mã số thuế:</span>
-      <span class="info-value">${taxpayer.mst || 'Chưa cấp'}</span>
+      <span class="info-value">${mst}</span>
     </div>
     <div class="info-item">
       <span class="info-label">Số CCCD/Định danh:</span>
-      <span class="info-value">${taxpayer.cccd || 'N/A'}</span>
+      <span class="info-value">${cccd}</span>
     </div>
     <div class="info-item">
       <span class="info-label">Cơ quan thuế quản lý:</span>
-      <span class="info-value">${taxpayer.taxDepartmentName || 'Cục Thuế TP Hồ Chí Minh'}</span>
+      <span class="info-value">${taxDepartmentName}</span>
     </div>
     <div class="info-item">
       <span class="info-label">Điện thoại / Email:</span>
-      <span class="info-value">${taxpayer.phone || ''} / ${taxpayer.email || ''}</span>
+      <span class="info-value">${contactText}</span>
     </div>
     <div class="info-item">
       <span class="info-label">Địa chỉ cư trú:</span>
-      <span class="info-value">${taxpayer.address || 'TP. Hồ Chí Minh'}</span>
+      <span class="info-value">${address}</span>
     </div>
   </div>
 
@@ -412,7 +428,7 @@ export function buildSettlementReportHtml(data: TaxSettlementExportData, include
       <div style="font-size: 11px; color: #475569;">Ngày ${currentDate}</div>
       <div style="font-weight: bold; margin-top: 2px;">NGƯỜI NỘP THUẾ</div>
       <div style="font-size: 10px; color: #94a3b8; margin-top: 45px;">(Ký điện tử &amp; ghi rõ họ tên)</div>
-      <div style="font-weight: bold; color: #046a4e; margin-top: 4px;">${taxpayer.fullName}</div>
+      <div style="font-weight: bold; color: #046a4e; margin-top: 4px;">${fullName}</div>
     </div>
   </div>
 </body>
@@ -624,27 +640,28 @@ export function renderSettlementReportToCanvases(data: TaxSettlementExportData):
   });
   drawLine(ctx1, 80, curY + 36, 1160, curY + 36, '#e2e8f0', 1);
 
-  drawText(ctx1, `Họ và tên: ${taxpayer.fullName}`, 80, curY + 58, {
+  drawText(ctx1, `Họ và tên: ${taxpayer.fullName?.trim() || ''}`, 80, curY + 58, {
     font: 'bold 13px "Segoe UI", Arial, sans-serif',
     color: '#0f172a',
   });
-  drawText(ctx1, `Mã số thuế: ${taxpayer.mst || 'Chưa đăng ký'}`, 640, curY + 58, {
+  drawText(ctx1, `Mã số thuế: ${taxpayer.mst?.trim() || ''}`, 640, curY + 58, {
     font: 'bold 13px "Segoe UI", Arial, sans-serif',
     color: '#0f172a',
   });
 
-  drawText(ctx1, `Số CCCD/CMND: ${taxpayer.cccd || 'N/A'}`, 80, curY + 84, {
+  drawText(ctx1, `Số CCCD/CMND: ${taxpayer.cccd?.trim() || ''}`, 80, curY + 84, {
     font: '13px "Segoe UI", Arial, sans-serif',
     color: '#334155',
   });
-  drawText(ctx1, `Số ĐT / Email: ${taxpayer.phone || 'N/A'} - ${taxpayer.email || 'N/A'}`, 640, curY + 84, {
+  const canvasContact = [taxpayer.phone?.trim(), taxpayer.email?.trim()].filter(Boolean).join(' - ');
+  drawText(ctx1, `Số ĐT / Email: ${canvasContact}`, 640, curY + 84, {
     font: '13px "Segoe UI", Arial, sans-serif',
     color: '#334155',
   });
 
   drawText(
     ctx1,
-    `Cơ quan thuế quyết toán: ${taxpayer.taxDepartmentName || 'Cục Thuế TP. Hồ Chí Minh'}`,
+    `Cơ quan thuế quyết toán: ${taxpayer.taxDepartmentName?.trim() || ''}`,
     80,
     curY + 108,
     {
@@ -794,7 +811,12 @@ export function renderSettlementReportToCanvases(data: TaxSettlementExportData):
   curY += 50;
 
   // 5. Khung Kết luận Nghĩa vụ Quyết toán Thuế
-  const isRefund = financial.taxRefund > 0;
+  const obligation = resolveTaxSettlement({
+    taxLiability: financial.taxLiability,
+    taxDeducted: financial.taxDeducted,
+    isExemptUnder50k: financial.isExemptUnder50k,
+  });
+  const isRefund = obligation.status === 'refund';
   if (isRefund) {
     drawRoundedBox(ctx2, 60, curY, 1120, 95, 8, '#f0fdf4', '#16a34a', 2);
     drawText(ctx2, `KẾT LUẬN NGHĨA VỤ THUẾ NĂM ${taxYear}: ĐƯỢC HOÀN LẠI`, 620, curY + 24, {
@@ -802,7 +824,7 @@ export function renderSettlementReportToCanvases(data: TaxSettlementExportData):
       color: '#15803d',
       align: 'center',
     });
-    drawText(ctx2, formatVndCurrency(financial.taxRefund), 620, curY + 54, {
+    drawText(ctx2, formatVndCurrency(obligation.taxRefund), 620, curY + 54, {
       font: 'bold 24px "Segoe UI", Arial, sans-serif',
       color: '#046a4e',
       align: 'center',
@@ -812,42 +834,45 @@ export function renderSettlementReportToCanvases(data: TaxSettlementExportData):
       color: '#166534',
       align: 'center',
     });
-  } else if (financial.taxPayable > 0) {
-    if (financial.isExemptUnder50k) {
-      drawRoundedBox(ctx2, 60, curY, 1120, 95, 8, '#eff6ff', '#2563eb', 2);
-      drawText(ctx2, `KẾT LUẬN NGHĨA VỤ THUẾ NĂM ${taxYear}: ĐƯỢC MIỄN NỘP THÊM`, 620, curY + 24, {
-        font: 'bold 15px "Segoe UI", Arial, sans-serif',
-        color: '#1d4ed8',
-        align: 'center',
-      });
-      drawText(ctx2, `0 đ (Miễn nộp số thuế ${formatVndCurrency(financial.taxPayable)} theo Nghị định 126/2020/NĐ-CP)`, 620, curY + 54, {
-        font: 'bold 20px "Segoe UI", Arial, sans-serif',
-        color: '#1e40af',
-        align: 'center',
-      });
-      drawText(ctx2, '(Số thuế phát sinh từ 1 đ đến 50.000 đ được miễn nộp thêm và được miễn nộp hồ sơ quyết toán)', 620, curY + 80, {
-        font: 'italic 12px "Segoe UI", Arial, sans-serif',
-        color: '#1e3a8a',
-        align: 'center',
-      });
-    } else {
-      drawRoundedBox(ctx2, 60, curY, 1120, 95, 8, '#fef2f2', '#dc2626', 2);
-      drawText(ctx2, `KẾT LUẬN NGHĨA VỤ THUẾ NĂM ${taxYear}: PHẢI NỘP THÊM`, 620, curY + 24, {
-        font: 'bold 15px "Segoe UI", Arial, sans-serif',
-        color: '#b91c1c',
-        align: 'center',
-      });
-      drawText(ctx2, formatVndCurrency(financial.taxPayable), 620, curY + 54, {
-        font: 'bold 24px "Segoe UI", Arial, sans-serif',
-        color: '#dc2626',
-        align: 'center',
-      });
-      drawText(ctx2, '(Chỉ tiêu [47] trên Tờ khai 02/QTT-TNCN - Nộp tiền vào Ngân sách Nhà nước trước ngày 30/04)', 620, curY + 80, {
-        font: 'italic 12px "Segoe UI", Arial, sans-serif',
-        color: '#991b1b',
-        align: 'center',
-      });
-    }
+  } else if (obligation.status === 'exempt') {
+    drawRoundedBox(ctx2, 60, curY, 1120, 95, 8, '#eff6ff', '#2563eb', 2);
+    drawText(ctx2, `KẾT LUẬN NGHĨA VỤ THUẾ NĂM ${taxYear}: ĐƯỢC MIỄN NỘP THÊM`, 620, curY + 24, {
+      font: 'bold 15px "Segoe UI", Arial, sans-serif',
+      color: '#1d4ed8',
+      align: 'center',
+    });
+    drawText(ctx2, `0 đ (Miễn nộp số thuế ${formatVndCurrency(obligation.exemptTaxAmount)} theo Nghị định 126/2020/NĐ-CP)`, 620, curY + 54, {
+      font: 'bold 20px "Segoe UI", Arial, sans-serif',
+      color: '#1e40af',
+      align: 'center',
+    });
+    drawText(
+      ctx2,
+      `(Số thuế phát sinh từ 1 đ đến ${formatVndCurrency(financial.exemptionThreshold ?? 50000)} được miễn nộp thêm và được miễn nộp hồ sơ quyết toán)`,
+      620,
+      curY + 80,
+      {
+      font: 'italic 12px "Segoe UI", Arial, sans-serif',
+      color: '#1e3a8a',
+      align: 'center',
+    });
+  } else if (obligation.status === 'payable') {
+    drawRoundedBox(ctx2, 60, curY, 1120, 95, 8, '#fef2f2', '#dc2626', 2);
+    drawText(ctx2, `KẾT LUẬN NGHĨA VỤ THUẾ NĂM ${taxYear}: PHẢI NỘP THÊM`, 620, curY + 24, {
+      font: 'bold 15px "Segoe UI", Arial, sans-serif',
+      color: '#b91c1c',
+      align: 'center',
+    });
+    drawText(ctx2, formatVndCurrency(obligation.taxPayable), 620, curY + 54, {
+      font: 'bold 24px "Segoe UI", Arial, sans-serif',
+      color: '#dc2626',
+      align: 'center',
+    });
+    drawText(ctx2, '(Chỉ tiêu [47] trên Tờ khai 02/QTT-TNCN - Nộp tiền vào Ngân sách Nhà nước trước ngày 30/04)', 620, curY + 80, {
+      font: 'italic 12px "Segoe UI", Arial, sans-serif',
+      color: '#991b1b',
+      align: 'center',
+    });
   } else {
     drawRoundedBox(ctx2, 60, curY, 1120, 75, 8, '#f8fafc', '#64748b', 1.5);
     drawText(ctx2, `KẾT LUẬN NGHĨA VỤ THUẾ: ĐÃ HOÀN TẤT`, 620, curY + 25, {
@@ -941,7 +966,7 @@ export function renderSettlementReportToCanvases(data: TaxSettlementExportData):
     color: '#94a3b8',
     align: 'center',
   });
-  drawText(ctx2, taxpayer.fullName, 980, stampY + 120, {
+  drawText(ctx2, taxpayer.fullName?.trim() || '', 980, stampY + 120, {
     font: 'bold 15px "Segoe UI", Arial, sans-serif',
     color: '#046a4e',
     align: 'center',

@@ -14,6 +14,7 @@ import {
 import { IncomeFormModal, type IncomeFormData } from '../modals/IncomeFormModal';
 import { useTaxFiling } from '../../contexts/TaxFilingContext';
 import { useToast } from '../../contexts/ToastContext';
+import { resolveProfileObligation } from '../../utils/taxSettlementUtils';
 import type { IncomeSourceDto } from '../../types/business.types';
 
 interface TaxForecastPageProps {
@@ -63,14 +64,9 @@ export const TaxForecastPage: React.FC<TaxForecastPageProps> = ({
   const calc = latestAuditResult?.calculation;
   const financial = activeProfile?.financialSummary;
 
-  // Số tiền ước tính hoàn lại hoặc nộp thêm
-  const estimatedRefund = calc 
-    ? calc.taxRefund 
-    : (financial?.taxBalance && financial.taxBalance > 0 ? financial.taxBalance : 0);
-
-  const realTaxPayable = calc 
-    ? calc.taxLiability 
-    : (financial?.taxPayable || 0);
+  const obligation = resolveProfileObligation(calc, financial);
+  const estimatedRefund = obligation.taxRefund;
+  const realTaxPayable = obligation.taxLiability;
 
   const isAudited = Boolean(latestAuditResult?.auditRunId);
 

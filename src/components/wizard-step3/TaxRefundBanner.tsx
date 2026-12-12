@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { adminApi } from '../../services/admin.api';
 import { useTaxFiling } from '../../contexts/TaxFilingContext';
+import { resolveProfileObligation } from '../../utils/taxSettlementUtils';
 
 const formatVndMoney = (num?: number | null): string => {
   if (num === undefined || num === null || isNaN(num)) return '0 đ';
@@ -52,12 +53,11 @@ export const TaxRefundBanner: React.FC<TaxRefundBannerProps> = ({ auditRunId: pr
   const calc = latestAuditResult?.calculation;
   const financial = activeProfile?.financialSummary;
 
-  const taxWithheld = calc?.taxDeducted ?? financial?.taxWithheldTotal ?? 0;
-  const taxPayable = calc?.taxLiability ?? financial?.taxPayable ?? 0;
-  
-  // Số tiền chênh lệch từ kết quả chạy thật của Rule Engine & Audit Service
-  const taxOverpaid = calc ? calc.taxRefund : (taxWithheld > taxPayable ? taxWithheld - taxPayable : 0);
-  const taxUnderpaid = calc ? calc.taxPayable : (taxPayable > taxWithheld ? taxPayable - taxWithheld : 0);
+  const obligation = resolveProfileObligation(calc, financial);
+  const taxWithheld = obligation.taxDeducted;
+  const taxPayable = obligation.taxLiability;
+  const taxOverpaid = obligation.taxRefund;
+  const taxUnderpaid = obligation.taxPayable;
   const isBalanced = taxOverpaid === 0 && taxUnderpaid === 0;
 
   const rulesScanned = latestAuditResult?.totalRulesScanned ?? 15;
@@ -121,10 +121,10 @@ export const TaxRefundBanner: React.FC<TaxRefundBannerProps> = ({ auditRunId: pr
             taxUnderpaid > 0 ? 'text-rose-600' : isBalanced ? 'text-slate-800' : 'text-[#046a4e]'
           }`}>
             {taxUnderpaid > 0 
-              ? `-${new Intl.NumberFormat('vi-VN').format(taxUnderpaid)} VNĐ` 
+              ? `${new Intl.NumberFormat('vi-VN').format(taxUnderpaid)} VNĐ` 
               : isBalanced
               ? '0 VNĐ'
-              : `+${new Intl.NumberFormat('vi-VN').format(taxOverpaid)} VNĐ`}
+              : `${new Intl.NumberFormat('vi-VN').format(taxOverpaid)} VNĐ`}
           </div>
 
           <p className="text-[11px] text-slate-600 leading-relaxed">

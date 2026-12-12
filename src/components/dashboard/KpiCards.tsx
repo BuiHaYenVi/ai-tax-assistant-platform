@@ -6,6 +6,7 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { useTaxFiling } from '../../contexts/TaxFilingContext';
+import { resolveProfileObligation } from '../../utils/taxSettlementUtils';
 
 interface KpiCardsProps {
   onShowDeductionDetails?: () => void;
@@ -21,9 +22,9 @@ export const KpiCards: React.FC<KpiCardsProps> = ({ onShowDeductionDetails }) =>
   const dependentDeduction = financial?.dependentDeductionAmount ?? (dependents.length * 52800000);
   const insuranceDeduction = financial?.insuranceDeductionAmount ?? 0;
   const totalDeductions = personalDeduction + dependentDeduction + insuranceDeduction + (financial?.charityDeductionAmount ?? 0);
-  const balance = financial?.taxBalance ?? (taxWithheld - (financial?.taxPayable ?? 0));
-  const taxOverpaid = balance > 0 ? balance : 0;
-  const taxUnderpaid = balance < 0 ? Math.abs(balance) : 0;
+  const obligation = resolveProfileObligation(null, financial);
+  const taxOverpaid = obligation.taxRefund;
+  const taxUnderpaid = obligation.taxPayable;
 
   const formatVND = (num: number) => new Intl.NumberFormat('vi-VN').format(Math.round(num));
   return (
@@ -128,9 +129,9 @@ export const KpiCards: React.FC<KpiCardsProps> = ({ onShowDeductionDetails }) =>
               taxUnderpaid > 0 ? 'text-amber-600' : 'text-[#046a4e]'
             }`}>
               {taxUnderpaid > 0 
-                ? `-${formatVND(taxUnderpaid)}` 
+                ? `${formatVND(taxUnderpaid)}` 
                 : taxOverpaid > 0 
-                ? `+${formatVND(taxOverpaid)}` 
+                ? `${formatVND(taxOverpaid)}` 
                 : '0'}
             </span>
             <span className="text-xs text-slate-500 font-normal">đ</span>

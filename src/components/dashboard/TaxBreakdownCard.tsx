@@ -3,6 +3,7 @@ import { TrendingUp, ChevronRight } from 'lucide-react';
 import { useTaxFiling } from '../../contexts/TaxFilingContext';
 import { adminApi } from '../../services/admin.api';
 import type { DynamicTaxBracket } from '../../types/business.types';
+import { resolveProfileObligation } from '../../utils/taxSettlementUtils';
 
 interface TaxBreakdownCardProps {
   onShowFullBrackets?: () => void;
@@ -49,11 +50,10 @@ export const TaxBreakdownCard: React.FC<TaxBreakdownCardProps> = ({ onShowFullBr
   const insuranceDeduction = financial?.insuranceDeductionAmount ?? 0;
   const totalDeductions = personalDeduction + dependentDeduction + insuranceDeduction + (financial?.charityDeductionAmount ?? 0);
   const taxableIncome = financial?.assessableIncome ?? Math.max(0, totalTaxableIncome - totalDeductions);
-  const taxPayable = financial?.taxPayable ?? 0;
-  const taxWithheld = financial?.taxWithheldTotal ?? 0;
-  const balance = financial?.taxBalance ?? (taxWithheld - taxPayable);
-  const taxOverpaid = balance > 0 ? balance : 0;
-  const taxUnderpaid = balance < 0 ? Math.abs(balance) : 0;
+  const obligation = resolveProfileObligation(null, financial);
+  const taxPayable = obligation.taxLiability;
+  const taxOverpaid = obligation.taxRefund;
+  const taxUnderpaid = obligation.taxPayable;
 
   const formatVND = (num: number) => new Intl.NumberFormat('vi-VN').format(Math.round(num));
 
@@ -150,9 +150,9 @@ export const TaxBreakdownCard: React.FC<TaxBreakdownCardProps> = ({ onShowFullBr
           Chênh lệch:{' '}
           <strong className={taxOverpaid > 0 ? 'text-emerald-700' : taxUnderpaid > 0 ? 'text-amber-700' : 'text-slate-700'}>
             {taxOverpaid > 0 
-              ? `+${formatVND(taxOverpaid)} đ (Hoàn)` 
+              ? `${formatVND(taxOverpaid)} đ (Hoàn)` 
               : taxUnderpaid > 0 
-              ? `-${formatVND(taxUnderpaid)} đ (Nộp thêm)` 
+              ? `${formatVND(taxUnderpaid)} đ (Nộp thêm)` 
               : '0 đ'}
           </strong>
         </span>

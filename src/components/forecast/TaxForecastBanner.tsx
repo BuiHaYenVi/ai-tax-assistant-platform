@@ -11,6 +11,7 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { adminApi } from '../../services/admin.api';
+import { resolveTaxSettlement } from '../../utils/taxSettlementUtils';
 
 interface TaxForecastBannerProps {
   taxYear?: number;
@@ -66,9 +67,13 @@ export const TaxForecastBanner: React.FC<TaxForecastBannerProps> = ({
     return () => { isMounted = false; };
   }, []);
 
-  const hasRefund = estimatedRefund > 0;
-  const isPayable = totalTaxWithheld < realTaxPayable;
-  const payableAmount = isPayable ? realTaxPayable - totalTaxWithheld : 0;
+  const obligation = resolveTaxSettlement({
+    taxLiability: realTaxPayable,
+    taxDeducted: totalTaxWithheld,
+  });
+  const hasRefund = obligation.status === 'refund' || (estimatedRefund > 0 && totalTaxWithheld >= realTaxPayable);
+  const isPayable = obligation.status === 'payable' || obligation.status === 'exempt';
+  const payableAmount = isPayable ? (realTaxPayable - totalTaxWithheld) : 0;
 
   const currentMonth = new Date().getMonth() + 1;
   const progressPercent = Math.min(100, Math.round((currentMonth / 12) * 100));
@@ -154,9 +159,9 @@ export const TaxForecastBanner: React.FC<TaxForecastBannerProps> = ({
                 hasRefund ? 'text-[#046a4e]' : isPayable ? 'text-amber-700' : 'text-slate-800'
               }`}>
                 {hasRefund 
-                  ? `+${formatMoneyVND(estimatedRefund)}` 
+                  ? formatMoneyVND(obligation.taxRefund || estimatedRefund) 
                   : isPayable 
-                  ? `-${formatMoneyVND(payableAmount)}` 
+                  ? formatMoneyVND(payableAmount) 
                   : '0 đ'}
               </div>
             </div>

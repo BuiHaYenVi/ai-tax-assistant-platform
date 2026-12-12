@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   X, 
   CheckCircle2, 
@@ -6,6 +6,9 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTaxFiling } from '../../contexts/TaxFilingContext';
+import { useToast } from '../../contexts/ToastContext';
+import { adminApi } from '../../services/admin.api';
+import { resolveProfileObligation } from '../../utils/taxSettlementUtils';
 
 interface BaseModalProps {
   isOpen: boolean;
@@ -49,6 +52,21 @@ export const AddDependentMstModal: React.FC<{ isOpen: boolean; onClose: () => vo
   onClose
 }) => {
   const [mst, setMst] = useState('0192837482');
+  const [dependentYearly, setDependentYearly] = useState<number>(52800000);
+
+  useEffect(() => {
+    let mounted = true;
+    adminApi.getPublicSettings()
+      .then((res) => {
+        if (mounted && res.success && res.data?.dependentDeductionYearly) {
+          setDependentYearly(Number(res.data.dependentDeductionYearly));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -62,7 +80,7 @@ export const AddDependentMstModal: React.FC<{ isOpen: boolean; onClose: () => vo
         <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 flex items-start gap-2.5">
           <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
           <p className="text-amber-900 text-[11px] leading-relaxed">
-            Theo Thông tư 111/2013/TT-BTC, người phụ thuộc cần có MST cá nhân để hệ thống Tổng cục Thuế cấp mã xác thực mức giảm trừ 52.800.000 VNĐ.
+            Theo quy định hiện hành, người phụ thuộc cần có MST cá nhân để hệ thống Tổng cục Thuế cấp mã xác thực mức giảm trừ {new Intl.NumberFormat('vi-VN').format(dependentYearly)} VNĐ/năm.
           </p>
         </div>
 
@@ -125,6 +143,7 @@ export const EtaxSubmissionModal: React.FC<{
 }) => {
   const { user } = useAuth();
   const { activeProfile, latestAuditResult, updateActiveProfile } = useTaxFiling();
+  const { toast } = useToast();
   const [step, setStep] = useState<'confirm' | 'otp' | 'success'>('confirm');
   const [otp, setOtp] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -143,17 +162,20 @@ export const EtaxSubmissionModal: React.FC<{
           notes: `Đã nộp tờ khai 02/QTT-TNCN điện tử lên Cổng Thuế. Mã giao dịch: ${generatedAckCode}`,
         });
       }
-    } catch (err) {
+      toast.success('✓ Nộp hồ sơ quyết toán thành công!', `Mã giao dịch: ${generatedAckCode}`, 4500);
+      setStep('success');
+    } catch (err: any) {
       console.warn('Lỗi cập nhật trạng thái nộp eTax:', err);
+      toast.error('Không thể chốt nộp hồ sơ quyết toán.', err?.message || 'Vui lòng thử lại sau.');
     } finally {
       setSubmitting(false);
-      setStep('success');
     }
   };
 
   const calc = latestAuditResult?.calculation;
-  const refundAmount = calc?.taxRefund ?? (activeProfile?.financialSummary?.taxBalance && activeProfile.financialSummary.taxBalance > 0 ? activeProfile.financialSummary.taxBalance : 0);
-  const payableAmount = calc?.taxPayable ?? (activeProfile?.financialSummary?.taxBalance && activeProfile.financialSummary.taxBalance < 0 ? Math.abs(activeProfile.financialSummary.taxBalance) : 0);
+  const obligation = resolveProfileObligation(calc, activeProfile?.financialSummary);
+  const refundAmount = obligation.taxRefund;
+  const payableAmount = obligation.taxPayable;
   const formatMoney = (val: number) => `${new Intl.NumberFormat('vi-VN').format(Math.round(val))} VNĐ`;
 
   return (
@@ -189,7 +211,7 @@ export const EtaxSubmissionModal: React.FC<{
             <div className="flex justify-between py-1 font-bold">
               <span className="text-slate-600">Nghĩa vụ chênh lệch:</span>
               <span className={refundAmount > 0 ? 'text-emerald-800' : payableAmount > 0 ? 'text-rose-700' : 'text-slate-800'}>
-                {refundAmount > 0 ? `+${formatMoney(refundAmount)} (Hoàn trả)` : payableAmount > 0 ? `-${formatMoney(payableAmount)} (Nộp thêm)` : '0 VNĐ'}
+                {refundAmount > 0 ? `${formatMoney(refundAmount)} (Hoàn trả)` : payableAmount > 0 ? `${formatMoney(payableAmount)} (Nộp thêm)` : '0 VNĐ'}
               </span>
             </div>
           </div>

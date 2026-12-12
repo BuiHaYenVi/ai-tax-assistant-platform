@@ -37,6 +37,7 @@ export interface SettlementFinancialSummary {
   taxRefund: number;
   taxPayable: number;
   isExemptUnder50k: boolean;
+  exemptionThreshold?: number;
   appliedBracket: number;
   bracketDetails: TaxBracketDetail[];
 }

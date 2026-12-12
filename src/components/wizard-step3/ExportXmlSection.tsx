@@ -9,7 +9,9 @@ import {
   Clock,
   Loader2,
   Printer,
-  ShieldCheck
+  ShieldCheck,
+  AlertTriangle,
+  UserCog
 } from 'lucide-react';
 
 interface ExportXmlSectionProps {
@@ -21,6 +23,8 @@ interface ExportXmlSectionProps {
   isExportingXml?: boolean;
   isExportingPdf?: boolean;
   isExportingSchedule?: boolean;
+  missingPersonalFields?: string[];
+  onUpdatePersonalInfo?: () => void;
 }
 
 export const ExportXmlSection: React.FC<ExportXmlSectionProps> = ({
@@ -32,6 +36,8 @@ export const ExportXmlSection: React.FC<ExportXmlSectionProps> = ({
   isExportingXml = false,
   isExportingPdf = false,
   isExportingSchedule = false,
+  missingPersonalFields = [],
+  onUpdatePersonalInfo,
 }) => {
   return (
     <div className="bg-white border border-slate-200/90 rounded-2xl p-5 shadow-xs space-y-4">
@@ -51,6 +57,32 @@ export const ExportXmlSection: React.FC<ExportXmlSectionProps> = ({
           </div>
         </div>
       </div>
+
+      {missingPersonalFields.length > 0 && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <div className="font-bold text-amber-950">
+                Thiếu thông tin cá nhân người nộp thuế trên hồ sơ
+              </div>
+              <p className="text-amber-900 text-[11px] leading-relaxed">
+                Các trường đang trống: <strong>{missingPersonalFields.join(', ')}</strong>. Những trường chưa cập nhật sẽ để trống trong file XML/PDF xuất ra. Vui lòng cập nhật hoặc đối chiếu từ chứng từ trước khi nộp chính thức.
+              </p>
+            </div>
+          </div>
+          {onUpdatePersonalInfo && (
+            <button
+              type="button"
+              onClick={onUpdatePersonalInfo}
+              className="px-3 py-1.5 bg-amber-700 hover:bg-amber-800 text-white font-semibold rounded-lg text-[11px] flex items-center gap-1.5 shrink-0 self-start sm:self-center cursor-pointer transition-colors"
+            >
+              <UserCog className="w-3.5 h-3.5" />
+              <span>Cập nhật thông tin NNT</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {/* 2. Grid 2 Functional Boxes: XML File & PDF Report */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
