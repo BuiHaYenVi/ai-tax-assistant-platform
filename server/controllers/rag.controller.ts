@@ -8,6 +8,66 @@ import { ragService } from '../services/rag.service';
 import type { ApiResponse } from '../types/api.types';
 import { ValidationError, UnauthorizedError } from '../errors/app-error';
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function parseStringArrayField(raw: unknown): string[] {
+  if (raw === undefined || raw === null) return [];
+  if (Array.isArray(raw)) {
+    return raw.map((item) => String(item ?? '').trim()).filter(Boolean);
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === '[]' || trimmed === 'null' || trimmed === 'undefined') {
+      return [];
+    }
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+          return parsed.map((item) => String(item ?? '').trim()).filter(Boolean);
+        }
+      } catch {
+        // fallback sang tách chuỗi dấu phẩy bên dưới
+      }
+    }
+    return trimmed
+      .split(',')
+      .map((item) => item.trim())
+      .filter((item) => Boolean(item) && item !== 'null' && item !== 'undefined');
+  }
+  return [];
+}
+
+function parseOptionalYear(val: unknown): number | null {
+  if (val === undefined || val === null) return null;
+  if (typeof val === 'number') {
+    return Number.isInteger(val) && val >= 1900 && val <= 2100 ? val : null;
+  }
+  const str = String(val).trim();
+  if (!str || str === 'null' || str === 'undefined' || str === 'NaN') {
+    return null;
+  }
+  const num = Number(str);
+  return Number.isInteger(num) && num >= 1900 && num <= 2100 ? num : null;
+}
+
+function parseBooleanFlag(val: unknown, defaultValue: boolean = true): boolean {
+  if (val === undefined || val === null) return defaultValue;
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'number') return val !== 0;
+  const normalized = String(val).trim().toLowerCase();
+  if (!normalized || normalized === 'null' || normalized === 'undefined') {
+    return defaultValue;
+  }
+  if (normalized === 'false' || normalized === '0' || normalized === 'no') {
+    return false;
+  }
+  if (normalized === 'true' || normalized === '1' || normalized === 'yes') {
+    return true;
+  }
+  return defaultValue;
+}
+
 export class RagController {
   /**
    * Endpoint: GET /api/admin/rag/documents
@@ -39,14 +99,50 @@ export class RagController {
   }
 
   /**
+   * Endpoint: POST /api/admin/rag/documents/preview
+   * AI Tiền kiểm văn bản trước khi Admin xác nhận nạp vào kho RAG
+   */
+  public async preview(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      if (!req.user) {
+        throw new UnauthorizedError('Phiên xác thực không tồn tại.');
+      }
+      if (!req.dbClient) {
+        throw new Error('Database Session Client không được khởi tạo.');
+      }
+      if (!req.file) {
+        throw new ValidationError('Vui lòng chọn tệp văn bản pháp quy để phân tích.');
+      }
+
+      const previewResult = await ragService.previewDocument(
+        {
+          fileBuffer: req.file.buffer,
+          mimeType: req.file.mimetype,
+          fileName: Buffer.from(req.file.originalname, 'latin1').toString('utf8'),
+        },
+        req.dbClient
+      );
+
+      const response: ApiResponse = {
+        success: true,
+        statusCode: 200,
+        message: 'Phân tích tiền kiểm văn bản pháp luật thành công.',
+        data: previewResult,
+        timestamp: new Date().toISOString(),
+      };
+
+      res.status(200).json(response);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
    * Endpoint: POST /api/admin/rag/documents/upload
    * Nhận tệp tải lên (PDF, DOCX, TXT), bóc tách, chia chunk, sinh vector embeddings và lưu DB
    */
   public async upload(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      console.log('File nhận được:', req.file);
-      console.log('Body nhận được:', req.body);
-
       if (!req.user) {
         throw new UnauthorizedError('Phiên xác thực không tồn tại.');
       }
@@ -60,11 +156,18 @@ export class RagController {
       const options = {
         fileBuffer: req.file.buffer,
         mimeType: req.file.mimetype,
-        fileName: Buffer.from(req.file.originalname, 'latin1').toString('utf8'), // Chuẩn hóa ký tự tiếng Việt
-        code: req.body.code,
-        title: req.body.title,
-        category: req.body.category,
+        fileName: Buffer.from(req.file.originalname, 'latin1').toString('utf8'),
+        code: typeof req.body?.code === 'string' ? req.body.code.trim() : undefined,
+        title: typeof req.body?.title === 'string' ? req.body.title.trim() : undefined,
+        category: typeof req.body?.category === 'string' ? req.body.category.trim() : undefined,
         userId: req.user.id,
+        effectiveFromYear: parseOptionalYear(req.body?.effectiveFromYear),
+        effectiveToYear: parseOptionalYear(req.body?.effectiveToYear),
+        isActive: parseBooleanFlag(req.body?.isActive, true),
+        replacedDocumentCodes: parseStringArrayField(req.body?.replacedDocumentCodes),
+        deactivateDocumentIds: parseStringArrayField(req.body?.deactivateDocumentIds).filter((id) =>
+          UUID_REGEX.test(id)
+        ),
       };
 
       const result = await ragService.ingestDocument(options, req.dbClient);
@@ -78,6 +181,49 @@ export class RagController {
       };
 
       res.status(201).json(response);
+    } catch (error) {
+      console.error('[RagController.upload Error]:', error);
+      next(error);
+    }
+  }
+
+  /**
+   * Endpoint: PATCH /api/admin/rag/documents/:id/status
+   * Cập nhật nhanh trạng thái hiệu lực và mốc năm áp dụng
+   */
+  public async updateStatus(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      if (!req.user) {
+        throw new UnauthorizedError('Phiên xác thực không tồn tại.');
+      }
+      if (!req.dbClient) {
+        throw new Error('Database Session Client không được khởi tạo.');
+      }
+
+      const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+      const { isActive, effectiveFromYear, effectiveToYear } = req.body || {};
+
+      const updated = await ragService.updateDocumentStatus(
+        id,
+        {
+          isActive: isActive !== undefined ? parseBooleanFlag(isActive, true) : undefined,
+          effectiveFromYear:
+            effectiveFromYear !== undefined ? parseOptionalYear(effectiveFromYear) : undefined,
+          effectiveToYear:
+            effectiveToYear !== undefined ? parseOptionalYear(effectiveToYear) : undefined,
+        },
+        req.dbClient
+      );
+
+      const response: ApiResponse = {
+        success: true,
+        statusCode: 200,
+        message: `Đã cập nhật trạng thái hiệu lực văn bản thành công.`,
+        data: updated,
+        timestamp: new Date().toISOString(),
+      };
+
+      res.status(200).json(response);
     } catch (error) {
       next(error);
     }
@@ -96,7 +242,7 @@ export class RagController {
         throw new Error('Database Session Client không được khởi tạo.');
       }
 
-      const { id } = req.params;
+      const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
       await ragService.deleteDocument(id, req.dbClient);
 
       const response: ApiResponse = {
@@ -126,12 +272,17 @@ export class RagController {
         throw new Error('Database Session Client không được khởi tạo.');
       }
 
-      const { query } = req.body;
+      const { query, taxYear } = req.body;
       if (!query || typeof query !== 'string' || !query.trim()) {
         throw new ValidationError('Nội dung câu hỏi truy vấn không được để trống.');
       }
 
-      const results = await ragService.searchSimilarChunks(query.trim(), 3, req.dbClient);
+      const parsedTaxYear =
+        taxYear !== undefined && taxYear !== null && taxYear !== '' && !isNaN(Number(taxYear))
+          ? Number(taxYear)
+          : undefined;
+
+      const results = await ragService.searchSimilarChunks(query.trim(), 3, parsedTaxYear, req.dbClient);
 
       const response: ApiResponse = {
         success: true,

@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { chatApi, type ChatHistoryItem } from '../../services/chat.api';
 import { useAuth } from '../../contexts/AuthContext';
+import { useTaxFiling } from '../../contexts/TaxFilingContext';
 
 interface ChatMessage {
   id: string;
@@ -269,6 +270,8 @@ const AssistantCard: React.FC<{ text: string; timestamp: string; isStreaming?: b
 
 export const TaxChatWidget: React.FC = () => {
   const { user, isAuthenticated } = useAuth();
+  const { activeProfile } = useTaxFiling();
+  const activeTaxYear = activeProfile?.taxYear;
   const [isOpen, setIsOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputText, setInputText] = useState('');
@@ -397,6 +400,7 @@ export const TaxChatWidget: React.FC = () => {
       await chatApi.askStream({
         message: textToSend,
         history: chatHistory,
+        taxYear: activeTaxYear,
         signal: controller.signal,
         onChunk: (chunk) => {
           streamedText += chunk;
@@ -450,6 +454,7 @@ export const TaxChatWidget: React.FC = () => {
         const res = await chatApi.ask({
           message: textToSend,
           history: chatHistory,
+          taxYear: activeTaxYear,
         });
 
         if (res.success && res.data?.reply) {
@@ -539,7 +544,11 @@ export const TaxChatWidget: React.FC = () => {
                     v3.5
                   </span>
                 </div>
-                <p className="text-[11px] text-slate-500 leading-tight">Trợ lý Thuế Thông Minh</p>
+                <p className="text-[11px] text-slate-500 leading-tight">
+                  {activeTaxYear
+                    ? `Áp dụng khung pháp lý kỳ thuế ${activeTaxYear}`
+                    : 'Trợ lý Thuế Thông Minh'}
+                </p>
               </div>
             </div>
 

@@ -11,6 +11,7 @@ import { ExportPdfModal, LegalLibraryModal, AttachDocumentModal } from './TaxCha
 import type { PromptChip, LegalDocument } from '../../data/mockChatData';
 import { chatApi, type ChatHistoryItem } from '../../services/chat.api';
 import { useAuth } from '../../contexts/AuthContext';
+import { useTaxFiling } from '../../contexts/TaxFilingContext';
 
 interface TaxChatPageProps {
   onNavigateToOverview?: () => void;
@@ -22,6 +23,8 @@ export const TaxChatPage: React.FC<TaxChatPageProps> = ({
   onNavigateToSettlementStep3,
 }) => {
   const { isAuthenticated } = useAuth();
+  const { activeProfile } = useTaxFiling();
+  const activeTaxYear = activeProfile?.taxYear;
   const [messages, setMessages] = useState<ChatAreaMessage[]>([]);
   const [isAiTyping, setIsAiTyping] = useState<boolean>(false);
   const [isStreaming, setIsStreaming] = useState<boolean>(false);
@@ -123,6 +126,7 @@ export const TaxChatPage: React.FC<TaxChatPageProps> = ({
       await chatApi.askStream({
         message: cleanText,
         history: chatHistory,
+        taxYear: activeTaxYear,
         signal: controller.signal,
         onChunk: (chunk) => {
           streamedText += chunk;
@@ -185,6 +189,7 @@ export const TaxChatPage: React.FC<TaxChatPageProps> = ({
         const res = await chatApi.ask({
           message: cleanText,
           history: chatHistory,
+          taxYear: activeTaxYear,
         });
 
         if (res.success && res.data?.reply) {
@@ -254,6 +259,7 @@ export const TaxChatPage: React.FC<TaxChatPageProps> = ({
         <div className="lg:col-span-8">
               <ChatArea
                 messages={messages}
+                activeTaxYear={activeTaxYear}
                 onSendMessage={handleSendMessage}
                 onSelectPromptChip={handleSelectPromptChip}
                 onResetChat={handleResetChat}

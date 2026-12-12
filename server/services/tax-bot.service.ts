@@ -113,12 +113,42 @@ export class TaxBotService {
   }
 
   /**
+   * Chuẩn hóa ngữ cảnh RAG kèm siêu dữ liệu hiệu lực và trạng thái văn bản (Lớp phòng vệ 2)
+   */
+  private formatRagContext(topChunks: Awaited<ReturnType<typeof ragService.searchSimilarChunks>>): {
+    ragContext: string;
+    ragReferences: string[];
+  } {
+    if (!topChunks || topChunks.length === 0) {
+      return { ragContext: '', ragReferences: [] };
+    }
+
+    const ragReferences: string[] = [];
+    const ragContext = topChunks
+      .map((c, i) => {
+        const effectivePeriod = `${c.effectiveFromYear ?? 'Trước'} - ${c.effectiveToYear ?? 'Nay'}`;
+        const statusLabel = c.isActive === false ? 'Đã hết hiệu lực / Bị thay thế' : 'Đang hiệu lực';
+        return `[Căn cứ ${i + 1} - ${c.documentCode} (${c.documentTitle}) | Hiệu lực: ${effectivePeriod} | Trạng thái: ${statusLabel} | Độ tương đồng: ${(c.similarity * 100).toFixed(1)}%]:\n${c.content}`;
+      })
+      .join('\n\n');
+
+    topChunks.forEach((c) => {
+      if (c.documentCode && isValidLegalReference(c.documentCode) && !ragReferences.includes(c.documentCode)) {
+        ragReferences.push(c.documentCode);
+      }
+    });
+
+    return { ragContext, ragReferences };
+  }
+
+  /**
    * Tương tác với Gemini Model để tư vấn quyết toán thuế TNCN (Tích hợp RAG)
    */
   public async chatWithBot(
     userMessage: string,
     history: ChatHistoryItem[] = [],
-    startTime: number = Date.now()
+    startTime: number = Date.now(),
+    taxYear?: number
   ): Promise<{ responseText: string; ragReferences: string[] }> {
     if (!userMessage || !userMessage.trim()) {
       throw new Error('Nội dung câu hỏi không được để trống.');
@@ -128,32 +158,17 @@ export class TaxBotService {
 
     // 1. Chạy song song truy xuất RAG và nạp cấu hình tham số thuế động
     const [topChunks, taxSettings] = await Promise.all([
-      ragService.searchSimilarChunks(userMessage.trim(), 3).catch((ragErr) => {
+      ragService.searchSimilarChunks(userMessage.trim(), 3, taxYear).catch((ragErr) => {
         console.warn('[TaxBotService RAG]: Bỏ qua truy vấn RAG do cảnh báo:', ragErr);
         return [];
       }),
       settingService.getCurrentTaxSettings(),
     ]);
 
-    let ragContext = '';
-    const ragReferences: string[] = [];
-    if (topChunks && topChunks.length > 0) {
-      ragContext = topChunks
-        .map(
-          (c, i) =>
-            `[Căn cứ ${i + 1} - ${c.documentCode} (${c.documentTitle}) - Độ tương đồng: ${(c.similarity * 100).toFixed(1)}%]:\n${c.content}`
-        )
-        .join('\n\n');
+    const { ragContext, ragReferences } = this.formatRagContext(topChunks);
 
-      topChunks.forEach((c) => {
-        if (c.documentCode && isValidLegalReference(c.documentCode) && !ragReferences.includes(c.documentCode)) {
-          ragReferences.push(c.documentCode);
-        }
-      });
-    }
-
-    console.log(`[ChatPerf] M2: Nạp cấu hình thuế & RAG xong (+${Date.now() - startTime}ms, RAG chunks: ${topChunks.length})`);
-    const systemInstructionWithRag = this.buildSystemInstruction(taxSettings, ragContext);
+    console.log(`[ChatPerf] M2: Nạp cấu hình thuế & RAG xong (+${Date.now() - startTime}ms, RAG chunks: ${topChunks.length}, taxYear: ${taxYear ?? 'hiện hành'})`);
+    const systemInstructionWithRag = this.buildSystemInstruction(taxSettings, ragContext, taxYear);
 
     // Danh sách model ưu tiên (Ưu tiên gemini-flash-lite-latest cho tốc độ và quota Free tier)
     const candidateModels = this.getCandidateModels();
@@ -234,7 +249,8 @@ export class TaxBotService {
    */
   public buildSystemInstruction(
     taxSettings: PublicSettingsResponseDto,
-    ragContext: string = ''
+    ragContext: string = '',
+    taxYear?: number
   ): string {
     const formatMoney = (n: number) => n.toLocaleString('vi-VN') + ' VNĐ';
 
@@ -272,6 +288,7 @@ LƯU Ý ĐẶC BIỆT: Đây là cấu hình động chính thức từ CSDL do 
 ${bracketsText}
 - Tỷ lệ đóng bảo hiểm bắt buộc được trừ: BHXH ${taxSettings.insuranceRates.social}%, BHYT ${taxSettings.insuranceRates.health}%, BHTN ${taxSettings.insuranceRates.unemployment}% (Tổng: ${(taxSettings.insuranceRates.social + taxSettings.insuranceRates.health + taxSettings.insuranceRates.unemployment).toFixed(1)}%).
 - Mức trích khấu trừ vãng lai: ${taxSettings.withholdingFlatRate}% đối với khoản chi trả từ ${formatMoney(taxSettings.withholdingThreshold)}/lần trở lên.
+- Ngưỡng miễn thuế phát sinh phải nộp thêm sau quyết toán: từ ${Math.round(taxSettings.exemptionThreshold ?? 50000).toLocaleString('vi-VN')} đồng trở xuống được miễn nộp.
 - Các khoản được trừ khác: Đóng góp quỹ hưu trí tự nguyện tối đa ${formatMoney(taxSettings.maxVoluntaryPensionYearly)}/năm, các khoản đóng góp từ thiện, nhân đạo có chứng từ hợp pháp.
 
 3. NGUYÊN TẮC QUYẾT TOÁN CÁ NHÂN & CĂN CỨ PHÁP LÝ CHUẨN:
@@ -287,9 +304,20 @@ ${bracketsText}
 `;
 
     if (ragContext) {
-      instruction += `\n5. CĂN CỨ VĂN BẢN QUY PHẠM PHÁP LUẬT ĐƯỢC TRÍCH XUẤT TỪ KHO TRI THỨC RAG:
-Sử dụng các trích dẫn luật pháp sau đây (nếu liên quan) để tư vấn chính xác, dẫn chứng rõ ràng số hiệu điều khoản cho người nộp thuế. Nếu có xung đột về các con số mức giảm trừ hay thuế suất, luôn ưu tiên con số từ Cấu hình động hệ thống ở Mục 2:
+      const targetYearNote = taxYear
+        ? `Người dùng đang tra cứu trong bối cảnh KỲ TÍNH THUẾ NĂM ${taxYear}. Hãy ưu tiên quy định có hiệu lực áp dụng cho năm ${taxYear}.`
+        : 'Người dùng đang hỏi theo quy định HIỆN HÀNH mới nhất.';
+      instruction += `\n5. CĂN CỨ VĂN BẢN QUY PHẠM PHÁP LUẬT ĐƯỢC TRÍCH XUẤT TỪ KHO TRI THỨC RAG (LỚP PHÒNG VỆ XUNG ĐỘT THỜI GIAN):
+${targetYearNote}
+Hãy kiểm tra kỹ nhãn [Hiệu lực: ...] và [Trạng thái: ...] trên từng đoạn trích dẫn trước khi kết luận:
+- Nếu có nhiều văn bản đề cập cùng một vấn đề, LUÔN ưu tiên văn bản đang ở trạng thái "Đang hiệu lực" và có phạm vi hiệu lực mới nhất phù hợp với kỳ tính thuế đang xét.
+- Nếu có văn bản mang trạng thái "Đã hết hiệu lực / Bị thay thế" xuất hiện khi tra cứu kỳ thuế cũ, chỉ viện dẫn cho đúng giai đoạn lịch sử đó và nêu rõ lưu ý văn bản đã được thay thế hoặc hết hiệu lực hiện nay.
+- Nếu có xung đột về các con số định lượng (mức giảm trừ gia cảnh, thuế suất, ngưỡng khấu trừ), ưu tiên con số từ Cấu hình động hệ thống ở Mục 2 cho kỳ hiện hành (trừ khi người dùng hỏi rõ số liệu lịch sử của năm trước khi thay đổi chính sách).
 ${ragContext}
+`;
+    } else if (taxYear) {
+      instruction += `\n5. NGỮ CẢNH KỲ TÍNH THUẾ ĐANG XÉT:
+Người dùng đang tra cứu trong bối cảnh kỳ quyết toán thuế năm ${taxYear}. Hãy giải thích rõ căn cứ áp dụng nếu có sự chuyển tiếp chính sách qua các năm.
 `;
     }
 
@@ -323,6 +351,7 @@ ${ragContext}
     const personalYearly = taxSettings?.personalDeductionYearly ?? personalMonthly * 12;
     const dependentMonthly = taxSettings?.dependentDeductionMonthly ?? 4400000;
     const dependentYearly = taxSettings?.dependentDeductionYearly ?? dependentMonthly * 12;
+    const exemptionThreshold = Math.round(taxSettings?.exemptionThreshold ?? 50000);
 
     const brackets =
       taxSettings?.progressiveTaxBrackets && taxSettings.progressiveTaxBrackets.length > 0
@@ -450,15 +479,15 @@ Bạn chỉ cần tải lên toàn bộ chứng từ khấu trừ thuế điện
 
 1. **Bước 1 - Khai báo thông tin cá nhân & Người phụ thuộc:**
    - Khai báo thông tin định danh (MST, CCCD, cơ quan thuế quản lý).
-   - Đăng ký danh sách người phụ thuộc để nhận mức giảm trừ **4.4 triệu/tháng/người**.
+   - Đăng ký danh sách người phụ thuộc để nhận mức giảm trừ **${(dependentMonthly / 1e6).toLocaleString('vi-VN')} triệu/tháng/người**.
 
 2. **Bước 2 - Tải lên chứng từ khấu trừ thuế (e-ChungTu):**
    - Tải lên file ảnh hoặc PDF chứng từ khấu trừ thuế.
    - Hệ thống AI OCR tự động trích xuất mã số thuế, tổng thu nhập và số thuế đã khấu trừ.
 
 3. **Bước 3 - Xem Bảng kê quyết toán & Đối soát tự động:**
-   - Hệ thống tự động tính lũy tiến 7 bậc và đối soát 15 quy tắc thẩm tra (R01-R15).
-   - Xác định chính xác số tiền được hoàn lại hoặc số thuế còn phải nộp thêm.
+   - Hệ thống tự động tính lũy tiến và đối soát 15 quy tắc thẩm tra (R01-R15).
+   - Xác định chính xác số tiền được hoàn lại hoặc số thuế còn phải nộp thêm (miễn nộp nếu phát sinh thêm từ **${exemptionThreshold.toLocaleString('vi-VN')} đồng** trở xuống).
 
 4. **Bước 4 - Xuất hồ sơ chuẩn XML & Báo cáo PDF:**
    - Tải file XML tờ khai **02/QTT-TNCN** chuẩn định dạng Tổng cục Thuế để nộp qua eTax Mobile / canhan.gdt.gov.vn.
@@ -467,6 +496,32 @@ Bạn chỉ cần tải lên toàn bộ chứng từ khấu trừ thuế điện
 💡 **Kết luận & Khuyến nghị từ ThuTra:**
 Bạn có thể bắt đầu bằng việc nhấn vào mục **Quyết toán thuế** trên thanh điều hướng để thực hiện từng bước.`,
         ragReferences: ['Thông tư 80/2021/TT-BTC', 'Thông tư 111/2013/TT-BTC'],
+      };
+    }
+
+    // 4.5. Ngưỡng miễn nộp thuế phát sinh thêm sau quyết toán
+    if (
+      lower.includes('miễn thuế') ||
+      lower.includes('miễn nộp') ||
+      lower.includes('ngưỡng miễn') ||
+      lower.includes('nộp thêm')
+    ) {
+      if (!ragReferences.includes('Nghị định 126/2020/NĐ-CP')) ragReferences.push('Nghị định 126/2020/NĐ-CP');
+      if (!ragReferences.includes('Luật Quản lý thuế số 38/2019/QH14')) ragReferences.push('Luật Quản lý thuế số 38/2019/QH14');
+
+      return {
+        responseText: `Theo cấu hình tham số thuế động hiện hành trên hệ thống ThuTra TNCN:
+
+1. **Ngưỡng miễn thuế phát sinh phải nộp thêm sau quyết toán:**
+   - Cá nhân trực tiếp quyết toán thuế TNCN nếu có số thuế phát sinh phải nộp thêm sau quyết toán từ **${exemptionThreshold.toLocaleString('vi-VN')} đồng** trở xuống thì **được miễn thuế phải nộp thêm** và không phải nộp hồ sơ quyết toán cho phần số thuế được miễn này.
+
+2. **Lưu ý áp dụng:**
+   - Nếu số thuế phải nộp thêm vượt quá **${exemptionThreshold.toLocaleString('vi-VN')} đồng**, người nộp thuế phải kê khai và nộp đủ toàn bộ số thuế phát sinh thêm theo quy định.
+   - Trường hợp có số thuế nộp thừa cần hoàn thuế, bạn vẫn thực hiện quyết toán bình thường để nhận lại tiền hoàn thuế.
+
+💡 **Kết luận & Khuyến nghị từ ThuTra:**
+Tại **Bước 3 (Bảng kê quyết toán)**, hệ thống tự động đối chiếu số thuế phải nộp thêm với ngưỡng **${exemptionThreshold.toLocaleString('vi-VN')} đồng** để xác định nghĩa vụ nộp thực tế của bạn.`,
+        ragReferences,
       };
     }
 
@@ -500,7 +555,7 @@ Nếu kết quả tính thuế tại Bước 3 cho thấy bạn có số tiền 
     if (ragContext) {
       fallbackText += `Dựa trên cơ sở dữ liệu pháp luật thuế TNCN hiện hành:\n\n${ragContext}\n\n`;
     } else {
-      fallbackText += `Theo quy định pháp luật thuế TNCN hiện hành (Luật Thuế TNCN, Thông tư 111/2013/TT-BTC và Thông tư 80/2021/TT-BTC):\n\n- Thu nhập chịu thuế từ tiền lương, tiền công được xác định sau khi đã trừ các khoản bảo hiểm bắt buộc (BHXH 8%, BHYT 1.5%, BHTN 1%) và các khoản giảm trừ gia cảnh (11 triệu/tháng cho bản thân, 4.4 triệu/tháng cho người phụ thuộc).\n- Cá nhân tự quyết toán có thể tải hồ sơ và xuất tờ khai chuẩn 02/QTT-TNCN trực tiếp trên hệ thống ThuTra.\n\n`;
+      fallbackText += `Theo quy định pháp luật thuế TNCN hiện hành (Luật Thuế TNCN, Thông tư 111/2013/TT-BTC và Thông tư 80/2021/TT-BTC):\n\n- Thu nhập chịu thuế từ tiền lương, tiền công được xác định sau khi đã trừ các khoản bảo hiểm bắt buộc (BHXH ${taxSettings?.insuranceRates?.social ?? 8}%, BHYT ${taxSettings?.insuranceRates?.health ?? 1.5}%, BHTN ${taxSettings?.insuranceRates?.unemployment ?? 1}%) và các khoản giảm trừ gia cảnh (**${(personalMonthly / 1e6).toLocaleString('vi-VN')} triệu/tháng** cho bản thân, **${(dependentMonthly / 1e6).toLocaleString('vi-VN')} triệu/tháng** cho người phụ thuộc).\n- Cá nhân tự quyết toán được miễn nộp nếu số thuế phát sinh phải nộp thêm từ **${exemptionThreshold.toLocaleString('vi-VN')} đồng** trở xuống, hoặc tải tờ khai chuẩn 02/QTT-TNCN trực tiếp trên hệ thống ThuTra.\n\n`;
     }
     fallbackText += `💡 **Gợi ý từ ThuTra:** Bạn có thể cung cấp thêm chi tiết về tình huống thu nhập của mình (ví dụ: làm bao nhiêu nơi, có người phụ thuộc không, đã khấu trừ bao nhiêu) để Trợ lý tư vấn chi tiết hơn nhé!`;
 
@@ -519,7 +574,8 @@ Nếu kết quả tính thuế tại Bước 3 cho thấy bạn có số tiền 
     history: ChatHistoryItem[] = [],
     onChunk: (chunk: string) => void,
     isAborted?: () => boolean,
-    startTime: number = Date.now()
+    startTime: number = Date.now(),
+    taxYear?: number
   ): Promise<{ responseText: string; ragReferences: string[] }> {
     if (!userMessage || !userMessage.trim()) {
       throw new Error('Nội dung câu hỏi không được để trống.');
@@ -527,32 +583,17 @@ Nếu kết quả tính thuế tại Bước 3 cho thấy bạn có số tiền 
 
     // 1. Chạy song song truy xuất RAG và nạp cấu hình tham số thuế động
     const [topChunks, taxSettings] = await Promise.all([
-      ragService.searchSimilarChunks(userMessage.trim(), 3).catch((ragErr) => {
+      ragService.searchSimilarChunks(userMessage.trim(), 3, taxYear).catch((ragErr) => {
         console.warn('[TaxBotService RAG]: Bỏ qua truy vấn RAG do cảnh báo:', ragErr);
         return [];
       }),
       settingService.getCurrentTaxSettings(),
     ]);
 
-    let ragContext = '';
-    const ragReferences: string[] = [];
-    if (topChunks && topChunks.length > 0) {
-      ragContext = topChunks
-        .map(
-          (c, i) =>
-            `[Căn cứ ${i + 1} - ${c.documentCode} (${c.documentTitle}) - Độ tương đồng: ${(c.similarity * 100).toFixed(1)}%]:\n${c.content}`
-        )
-        .join('\n\n');
+    const { ragContext, ragReferences } = this.formatRagContext(topChunks);
 
-      topChunks.forEach((c) => {
-        if (c.documentCode && isValidLegalReference(c.documentCode) && !ragReferences.includes(c.documentCode)) {
-          ragReferences.push(c.documentCode);
-        }
-      });
-    }
-
-    console.log(`[ChatPerf] M2: Nạp cấu hình thuế & RAG xong (+${Date.now() - startTime}ms, RAG chunks: ${topChunks.length})`);
-    const systemInstructionWithRag = this.buildSystemInstruction(taxSettings, ragContext);
+    console.log(`[ChatPerf] M2: Nạp cấu hình thuế & RAG xong (+${Date.now() - startTime}ms, RAG chunks: ${topChunks.length}, taxYear: ${taxYear ?? 'hiện hành'})`);
+    const systemInstructionWithRag = this.buildSystemInstruction(taxSettings, ragContext, taxYear);
 
     // 3. Nếu có Gemini API key -> Stream từ Gemini
     if (env.GEMINI.apiKey) {
@@ -712,7 +753,8 @@ Nếu kết quả tính thuế tại Bước 3 cho thấy bạn có số tiền 
     userId?: string,
     userMessage: string = '',
     history: ChatHistoryItem[] = [],
-    startTime: number = Date.now()
+    startTime: number = Date.now(),
+    taxYear?: number
   ): Promise<{ reply: string; conversationId: string | null; legalReferences: string[] }> {
     let conversationId: string | null = null;
 
@@ -729,7 +771,7 @@ Nếu kết quả tính thuế tại Bước 3 cho thấy bạn có số tiền 
       console.log(`[ChatPerf] M1: Bỏ qua lưu CSDL người dùng ẩn danh (+${Date.now() - startTime}ms)`);
     }
 
-    const { responseText, ragReferences } = await this.chatWithBot(userMessage, history, startTime);
+    const { responseText, ragReferences } = await this.chatWithBot(userMessage, history, startTime, taxYear);
     const legalReferences = this.extractLegalReferences(responseText, ragReferences);
 
     if (userId && conversationId) {
@@ -759,7 +801,8 @@ Nếu kết quả tính thuế tại Bước 3 cho thấy bạn có số tiền 
     history: ChatHistoryItem[] = [],
     onChunk: (chunk: string) => void,
     isAborted?: () => boolean,
-    startTime: number = Date.now()
+    startTime: number = Date.now(),
+    taxYear?: number
   ): Promise<{ reply: string; conversationId: string | null; legalReferences: string[] }> {
     let conversationId: string | null = null;
 
@@ -785,7 +828,8 @@ Nếu kết quả tính thuế tại Bước 3 cho thấy bạn có số tiền 
         history,
         onChunk,
         isAborted,
-        startTime
+        startTime,
+        taxYear
       );
       responseText = res.responseText;
       ragReferences = res.ragReferences;

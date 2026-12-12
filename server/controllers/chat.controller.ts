@@ -17,8 +17,14 @@ export class ChatController {
   public async ask(req: Request, res: Response, next: NextFunction): Promise<void> {
     const startTime = Date.now();
     try {
-      const { message, history } = req.body;
+      const { message, history, taxYear } = req.body;
       const userId = req.user?.id;
+      const parsedTaxYear =
+        typeof taxYear === 'number' && Number.isInteger(taxYear)
+          ? taxYear
+          : typeof taxYear === 'string' && /^\d{4}$/.test(taxYear.trim())
+            ? Number(taxYear.trim())
+            : undefined;
 
       if (!message || typeof message !== 'string' || !message.trim()) {
         throw new BadRequestError('Vui lòng cung cấp nội dung câu hỏi.');
@@ -29,7 +35,8 @@ export class ChatController {
         userId,
         message.trim(),
         Array.isArray(history) ? history : [],
-        startTime
+        startTime,
+        parsedTaxYear
       );
 
       const response: ApiResponse<{
@@ -58,8 +65,14 @@ export class ChatController {
   public async stream(req: Request, res: Response, next: NextFunction): Promise<void> {
     const startTime = Date.now();
     try {
-      const { message, history } = req.body;
+      const { message, history, taxYear } = req.body;
       const userId = req.user?.id;
+      const parsedTaxYear =
+        typeof taxYear === 'number' && Number.isInteger(taxYear)
+          ? taxYear
+          : typeof taxYear === 'string' && /^\d{4}$/.test(taxYear.trim())
+            ? Number(taxYear.trim())
+            : undefined;
 
       if (!message || typeof message !== 'string' || !message.trim()) {
         res.status(400).json({
@@ -120,7 +133,8 @@ export class ChatController {
             sendEvent({ type: 'chunk', content: chunkText });
           },
           () => isClosed,
-          startTime
+          startTime,
+          parsedTaxYear
         );
 
         // 3. Gửi sự kiện done chứa kết quả hoàn chỉnh và căn cứ pháp lý

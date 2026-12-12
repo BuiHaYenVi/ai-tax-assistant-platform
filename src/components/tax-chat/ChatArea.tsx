@@ -43,6 +43,7 @@ interface ChatAreaProps {
   isStreaming?: boolean;
   onStopStream?: () => void;
   isLoadingHistory?: boolean;
+  activeTaxYear?: number;
 }
 
 /**
@@ -162,11 +163,13 @@ const AssistantCard: React.FC<{
   timestamp: string;
   legalRefsOverride?: string[];
   isStreaming?: boolean;
+  activeTaxYear?: number;
 }> = ({
   text,
   timestamp,
   legalRefsOverride,
   isStreaming = false,
+  activeTaxYear,
 }) => {
   const { mainText, conclusionText, legalReferences } = useMemo(
     () => parseAssistantMessage(text),
@@ -192,7 +195,7 @@ const AssistantCard: React.FC<{
               Phân tích Tư vấn Pháp lý Thuế TNCN
             </h3>
             <span className="bg-cyan-50 text-cyan-800 border border-cyan-200 text-[10px] font-semibold px-2 py-0.5 rounded-full">
-              RAG Pháp luật Thuế 2025
+              {activeTaxYear ? `RAG Pháp luật Thuế Kỳ ${activeTaxYear}` : 'RAG Pháp luật Thuế Hiện hành'}
             </span>
           </div>
           <span className="text-[10px] text-slate-400 font-mono">
@@ -299,6 +302,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   isStreaming = false,
   onStopStream,
   isLoadingHistory = false,
+  activeTaxYear,
 }) => {
   const { user } = useAuth();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -334,6 +338,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               <span className="bg-emerald-50 text-[#046a4e] border border-emerald-200 text-[10px] font-bold px-2 py-0.5 rounded-full">
                 v3.5 Live
               </span>
+              {activeTaxYear && (
+                <span className="bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-semibold px-2.5 py-0.5 rounded-full">
+                  Áp dụng khung pháp lý kỳ thuế {activeTaxYear}
+                </span>
+              )}
             </div>
             <p className="text-[11px] text-slate-500 leading-tight mt-0.5">
               Hệ thống giải đáp chuyên sâu các trường hợp làm song song, freelance vãng lai và tối ưu hoàn thuế.
@@ -468,6 +477,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               key={msg.id}
               text={msg.text || ''}
               timestamp={msg.timestamp}
+              activeTaxYear={activeTaxYear}
               legalRefsOverride={msg.legalReferences}
               isStreaming={isCurrentStreaming}
             />

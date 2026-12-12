@@ -80,8 +80,16 @@ export const adminApi = {
    * Lấy danh mục văn bản trong kho tri thức RAG kèm số lượng chunks
    * GET /admin/rag/documents
    */
-  async getRagDocuments(): Promise<ApiResponse<any[]>> {
-    return apiClient.get<any[]>('/admin/rag/documents');
+  async getRagDocuments(): Promise<ApiResponse<RagLegalDocumentDto[]>> {
+    return apiClient.get<RagLegalDocumentDto[]>('/admin/rag/documents');
+  },
+
+  /**
+   * Tiền phân tích văn bản luật mới bằng AI trước khi lưu chính thức (Human-in-the-Loop)
+   * POST /admin/rag/documents/preview
+   */
+  async previewRagDocument(formData: FormData): Promise<ApiResponse<PreviewRagDocumentResponseDto>> {
+    return apiClient.upload<PreviewRagDocumentResponseDto>('/admin/rag/documents/preview', formData);
   },
 
   /**
@@ -90,6 +98,17 @@ export const adminApi = {
    */
   async uploadRagDocument(formData: FormData): Promise<ApiResponse<any>> {
     return apiClient.upload<any>('/admin/rag/documents/upload', formData);
+  },
+
+  /**
+   * Cập nhật trạng thái hiệu lực (isActive / effectiveFromYear / effectiveToYear) của văn bản RAG
+   * PATCH /admin/rag/documents/:id/status
+   */
+  async updateRagDocumentStatus(
+    id: string,
+    payload: { isActive?: boolean; effectiveFromYear?: number | null; effectiveToYear?: number | null }
+  ): Promise<ApiResponse<RagLegalDocumentDto>> {
+    return apiClient.patch<RagLegalDocumentDto>(`/admin/rag/documents/${id}/status`, payload);
   },
 
   /**
@@ -104,9 +123,75 @@ export const adminApi = {
    * Thử nghiệm truy vấn vector ngữ nghĩa (Semantic Search Tester)
    * POST /admin/rag/query
    */
-  async queryRag(query: string): Promise<ApiResponse<any[]>> {
-    return apiClient.post<any[]>('/admin/rag/query', { query });
+  async queryRag(query: string, taxYear?: number): Promise<ApiResponse<any[]>> {
+    return apiClient.post<any[]>('/admin/rag/query', { query, ...(taxYear ? { taxYear } : {}) });
   },
+};
+
+export interface RagLegalDocumentDto {
+  id: string;
+  code: string;
+  title: string;
+  category?: string;
+  chunks_count?: number;
+  chunksCount?: number;
+  vector_status?: 'Ready' | 'Indexing' | 'Error';
+  is_active?: boolean;
+  isActive?: boolean;
+  effective_from_year?: number | null;
+  effectiveFromYear?: number | null;
+  effective_to_year?: number | null;
+  effectiveToYear?: number | null;
+  replaced_document_codes?: string[];
+  replacedDocumentCodes?: string[];
+  last_embedded_at?: string;
+  created_at?: string;
+}
+
+export interface RagConflictingDocumentDto {
+  id: string;
+  code: string;
+  title: string;
+  conflictType: 'repealed' | 'amended';
+  isActive: boolean;
+}
+
+export interface RagProposedSettingChangeDto {
+  settingKey: string;
+  label: string;
+  oldValue: number | string | null;
+  newValue: number | string;
+  unit: string;
+  citation: string;
+  effectiveDate?: string | null;
+}
+
+export interface PreviewRagDocumentResponseDto {
+  extractedMetadata: {
+    code: string;
+    title: string;
+    category: string;
+    effectiveFromYear: number | null;
+    effectiveToYear: number | null;
+    summary: string;
+  };
+  replacedDocuments: RagConflictingDocumentDto[];
+  unmatchedReplacedCodes: string[];
+  proposedSettingChanges: RagProposedSettingChangeDto[];
+  chunksCountPreview: number;
+  usedFallback: boolean;
+}
+
+export const ragApi = {
+  getDocuments: () => adminApi.getRagDocuments(),
+  previewDocument: (formData: FormData) => adminApi.previewRagDocument(formData),
+  uploadDocument: (formData: FormData) => adminApi.uploadRagDocument(formData),
+  updateDocumentStatus: (
+    id: string,
+    payload: { isActive?: boolean; effectiveFromYear?: number | null; effectiveToYear?: number | null }
+  ) => adminApi.updateRagDocumentStatus(id, payload),
+  deleteDocument: (id: string) => adminApi.deleteRagDocument(id),
+  query: (query: string, taxYear?: number) => adminApi.queryRag(query, taxYear),
 };
 
 export default adminApi;

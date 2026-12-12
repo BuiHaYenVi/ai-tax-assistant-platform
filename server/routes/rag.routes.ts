@@ -43,7 +43,34 @@ router.get(
   authMiddleware,
   requireRoles('admin_manager', 'super_admin'),
   dbSessionMiddleware,
-  ragController.getDocuments
+  ragController.getDocuments.bind(ragController)
+);
+
+/**
+ * @route   POST /api/admin/rag/documents/preview
+ * @desc    Tiền kiểm văn bản pháp luật bằng AI (bóc tách metadata, văn bản cũ bị thay thế, tham số đề xuất)
+ * @access  Private (admin_manager, super_admin)
+ */
+router.post(
+  '/documents/preview',
+  authMiddleware,
+  requireRoles('admin_manager', 'super_admin'),
+  upload.single('document'),
+  dbSessionMiddleware,
+  ragController.preview.bind(ragController)
+);
+
+/**
+ * @route   PATCH /api/admin/rag/documents/:id/status
+ * @desc    Bật/tắt trạng thái hiệu lực và cập nhật năm áp dụng của văn bản RAG
+ * @access  Private (admin_manager, super_admin)
+ */
+router.patch(
+  '/documents/:id/status',
+  authMiddleware,
+  requireRoles('admin_manager', 'super_admin'),
+  dbSessionMiddleware,
+  ragController.updateStatus.bind(ragController)
 );
 
 /**
@@ -57,7 +84,7 @@ router.post(
   requireRoles('admin_manager', 'super_admin'),
   upload.single('document'), // Dùng đúng 1 key khớp với Frontend
   dbSessionMiddleware,
-  ragController.upload
+  ragController.upload.bind(ragController)
 );
 
 /**
@@ -70,7 +97,7 @@ router.delete(
   authMiddleware,
   requireRoles('admin_manager', 'super_admin'),
   dbSessionMiddleware,
-  ragController.delete
+  ragController.delete.bind(ragController)
 );
 
 /**
@@ -83,7 +110,7 @@ router.post(
   authMiddleware,
   requireRoles('admin_manager', 'super_admin'),
   dbSessionMiddleware,
-  ragController.query
+  ragController.query.bind(ragController)
 );
 
 export const ragRouter = router;

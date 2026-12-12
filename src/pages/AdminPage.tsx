@@ -27,7 +27,8 @@ import {
   Trash2,
   Upload,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  ArrowRight
 } from 'lucide-react';
 import type {
   AdminRule,
@@ -38,7 +39,13 @@ import {
   initialAdminRules,
   defaultTaxParameters
 } from '../data/mockAdminRules';
-import { adminApi } from '../services/admin.api';
+import {
+  adminApi,
+  ragApi,
+  type PreviewRagDocumentResponseDto,
+  type RagLegalDocumentDto
+} from '../services/admin.api';
+import { useAuth } from '../contexts/AuthContext';
 import type { ScreenType } from '../App';
 import type { AuditLogItemDto, DynamicTaxBracket } from '../types/business.types';
 
@@ -57,6 +64,9 @@ interface AdminPageProps {
 }
 
 export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
+  const { user } = useAuth();
+  const isSuperAdmin = user?.role === 'super_admin';
+
   // 1. Tab State - 4 separate, distinct tabs
   const [activeTab, setActiveTab] = useState<'rules' | 'parameters' | 'knowledge' | 'privacy'>('rules');
 
@@ -88,8 +98,16 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
 
   // 4. Dynamic Tax Parameters State
   const [taxParams, setTaxParams] = useState<TaxParametersConfig>(defaultTaxParameters);
+  const [baselineTaxParams, setBaselineTaxParams] = useState<TaxParametersConfig>(defaultTaxParameters);
   const [bracketsConfig, setBracketsConfig] = useState<DynamicTaxBracket[]>(DEFAULT_DYNAMIC_TAX_BRACKETS);
+  const [baselineBracketsConfig, setBaselineBracketsConfig] = useState<DynamicTaxBracket[]>(DEFAULT_DYNAMIC_TAX_BRACKETS);
   const [isSavingBrackets, setIsSavingBrackets] = useState<boolean>(false);
+  const [pendingSettingsDiff, setPendingSettingsDiff] = useState<{
+    type: 'params' | 'brackets';
+    changes: Array<{ label: string; oldValue: string; newValue: string }>;
+    payload: any;
+  } | null>(null);
+  const [isConfirmingSettingsSave, setIsConfirmingSettingsSave] = useState<boolean>(false);
   const [simulatedMonthlyIncome, setSimulatedMonthlyIncome] = useState<number>(35000000); // 35 triệu/tháng
   const [simulatedDependents, setSimulatedDependents] = useState<number>(1);
 
@@ -216,9 +234,23 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
   };
 
   // 6. RAG Knowledge & Legal Documents State
-  const [legalDocuments, setLegalDocuments] = useState<any[]>([]);
+  const [legalDocuments, setLegalDocuments] = useState<RagLegalDocumentDto[]>([]);
   const [isLoadingDocs, setIsLoadingDocs] = useState<boolean>(false);
   const [isUploadingDoc, setIsUploadingDoc] = useState<boolean>(false);
+  const [isPreviewingDoc, setIsPreviewingDoc] = useState<boolean>(false);
+  const [togglingDocId, setTogglingDocId] = useState<string | null>(null);
+  const [ragPreviewModal, setRagPreviewModal] = useState<{
+    file: File;
+    preview: PreviewRagDocumentResponseDto;
+    code: string;
+    title: string;
+    category: string;
+    effectiveFromYear: string;
+    effectiveToYear: string;
+    deactivateIds: Record<string, boolean>;
+    applySettings: Record<string, boolean>;
+    settingValues: Record<string, string>;
+  } | null>(null);
   const [ragQuery, setRagQuery] = useState('Người phụ thuộc trên 18 tuổi đang theo học đại học cần hồ sơ chứng minh gì?');
   const [ragQueryResult, setRagQueryResult] = useState<string | null>(null);
   const [isQueryingRag, setIsQueryingRag] = useState(false);
@@ -309,14 +341,24 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
         const settingsRes = await adminApi.getPublicSettings();
         const settingsData = settingsRes?.data || (settingsRes as any);
         if (isMounted && settingsData) {
-          setTaxParams(prev => ({
-            ...prev,
-            personalDeductionMonthly: settingsData.personalDeductionMonthly || prev.personalDeductionMonthly,
-            personalDeductionYearly: settingsData.personalDeductionYearly || prev.personalDeductionYearly,
-            dependentDeductionMonthly: settingsData.dependentDeductionMonthly || prev.dependentDeductionMonthly,
-            dependentDeductionYearly: settingsData.dependentDeductionYearly || prev.dependentDeductionYearly,
-            baseSalary: settingsData.baseSalary || prev.baseSalary,
-          }));
+          setTaxParams(prev => {
+            const next: TaxParametersConfig = {
+              ...prev,
+              personalDeductionMonthly: settingsData.personalDeductionMonthly || prev.personalDeductionMonthly,
+              personalDeductionYearly: settingsData.personalDeductionYearly || prev.personalDeductionYearly,
+              dependentDeductionMonthly: settingsData.dependentDeductionMonthly || prev.dependentDeductionMonthly,
+              dependentDeductionYearly: settingsData.dependentDeductionYearly || prev.dependentDeductionYearly,
+              baseSalary: settingsData.baseSalary || prev.baseSalary,
+              exemptionThreshold: settingsData.exemptionThreshold ?? prev.exemptionThreshold,
+              socialInsuranceRate: settingsData.insuranceRates?.social ?? prev.socialInsuranceRate,
+              healthInsuranceRate: settingsData.insuranceRates?.health ?? prev.healthInsuranceRate,
+              unemploymentInsuranceRate: settingsData.insuranceRates?.unemployment ?? prev.unemploymentInsuranceRate,
+              withholdingThreshold: settingsData.withholdingThreshold ?? prev.withholdingThreshold,
+              withholdingFlatRate: settingsData.withholdingFlatRate ?? prev.withholdingFlatRate,
+            };
+            setBaselineTaxParams(next);
+            return next;
+          });
 
           const rawBrackets = settingsData.progressiveTaxBrackets 
             || (settingsData as any)?.data?.progressiveTaxBrackets
@@ -343,6 +385,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
               ),
             }));
             setBracketsConfig(formatted);
+            setBaselineBracketsConfig(formatted.map((b: DynamicTaxBracket) => ({ ...b })));
           }
         }
       } catch (err: unknown) {
@@ -497,7 +540,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
     }
   };
 
-  // Upload tài liệu pháp quy mới
+  // Upload tài liệu pháp quy mới -> Bước 1: Tiền phân tích AI (Human-in-the-Loop)
   const handleUploadRagFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -508,30 +551,187 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
       return;
     }
 
-    setIsUploadingDoc(true);
-    showToast(`Đang tải lên và sinh vector embedding cho: ${file.name}...`);
+    setIsPreviewingDoc(true);
+    showToast(`Đang đọc và phân tích tác động pháp lý cho "${file.name}"...`);
 
     try {
       const formData = new FormData();
       formData.append('document', file);
-      const codeSuggestion = file.name.replace(/\.[^/.]+$/, '').toUpperCase();
-      formData.append('code', codeSuggestion);
-      formData.append('title', file.name.replace(/\.[^/.]+$/, ''));
-      formData.append('category', 'Văn bản quy phạm pháp luật');
 
-      const res = await adminApi.uploadRagDocument(formData);
-      if (res.success) {
-        showToast(`✓ Đã nạp thành công "${file.name}" (${res.data?.chunksCount || 1} chunks vector)!`);
-        await fetchRagDocuments();
+      const res = await ragApi.previewDocument(formData);
+      if (res.success && res.data) {
+        const preview = res.data;
+        const deactivateDefaults: Record<string, boolean> = {};
+        preview.replacedDocuments.forEach((doc) => {
+          deactivateDefaults[doc.id] = doc.isActive && doc.conflictType === 'repealed';
+        });
+
+        const applyDefaults: Record<string, boolean> = {};
+        const editedValues: Record<string, string> = {};
+        preview.proposedSettingChanges.forEach((item) => {
+          applyDefaults[item.settingKey] = false;
+          editedValues[item.settingKey] = String(item.newValue ?? '');
+        });
+
+        setRagPreviewModal({
+          file,
+          preview,
+          code: preview.extractedMetadata.code || file.name.replace(/\.[^/.]+$/, '').toUpperCase(),
+          title: preview.extractedMetadata.title || file.name.replace(/\.[^/.]+$/, ''),
+          category: preview.extractedMetadata.category || 'Văn bản quy phạm pháp luật',
+          effectiveFromYear: preview.extractedMetadata.effectiveFromYear
+            ? String(preview.extractedMetadata.effectiveFromYear)
+            : '',
+          effectiveToYear: preview.extractedMetadata.effectiveToYear
+            ? String(preview.extractedMetadata.effectiveToYear)
+            : '',
+          deactivateIds: deactivateDefaults,
+          applySettings: applyDefaults,
+          settingValues: editedValues,
+        });
+        setToastMessage(null);
       } else {
-        alert(res.message || 'Không thể tải lên tài liệu.');
+        alert(res.message || 'Không thể tiền phân tích tài liệu.');
       }
     } catch (err: any) {
-      console.error('Lỗi upload tài liệu RAG:', err);
-      alert(err.message || 'Lỗi khi tải lên tài liệu.');
+      console.error('Lỗi tiền phân tích tài liệu RAG:', err);
+      alert(err.message || 'Lỗi khi phân tích tài liệu pháp luật.');
+    } finally {
+      setIsPreviewingDoc(false);
+      e.target.value = '';
+    }
+  };
+
+  // Bước 2: Admin xác nhận lưu văn bản + tắt hiệu lực văn bản cũ + cập nhật System Settings
+  const handleConfirmRagUpload = async () => {
+    if (!ragPreviewModal) return;
+
+    setIsUploadingDoc(true);
+    try {
+      const deactivateDocumentIds = Object.entries(ragPreviewModal.deactivateIds)
+        .filter(([, checked]) => checked)
+        .map(([id]) => id);
+
+      const replacedDocumentCodes = Array.from(
+        new Set([
+          ...ragPreviewModal.preview.replacedDocuments.map((d) => d.code),
+          ...ragPreviewModal.preview.unmatchedReplacedCodes,
+        ])
+      );
+
+      const formData = new FormData();
+      formData.append('document', ragPreviewModal.file);
+      formData.append('code', ragPreviewModal.code.trim() || ragPreviewModal.file.name);
+      formData.append('title', ragPreviewModal.title.trim() || ragPreviewModal.file.name);
+      formData.append('category', ragPreviewModal.category.trim() || 'Văn bản quy phạm pháp luật');
+
+      if (/^\d{4}$/.test(ragPreviewModal.effectiveFromYear.trim())) {
+        formData.append('effectiveFromYear', ragPreviewModal.effectiveFromYear.trim());
+      }
+      if (/^\d{4}$/.test(ragPreviewModal.effectiveToYear.trim())) {
+        formData.append('effectiveToYear', ragPreviewModal.effectiveToYear.trim());
+      }
+      if (replacedDocumentCodes.length > 0) {
+        formData.append('replacedDocumentCodes', JSON.stringify(replacedDocumentCodes));
+      }
+      if (deactivateDocumentIds.length > 0) {
+        formData.append('deactivateDocumentIds', JSON.stringify(deactivateDocumentIds));
+      }
+
+      const uploadRes = await ragApi.uploadDocument(formData);
+      if (!uploadRes.success) {
+        alert(uploadRes.message || 'Không thể nạp tài liệu vào kho RAG.');
+        return;
+      }
+
+      const selectedSettings = ragPreviewModal.preview.proposedSettingChanges.filter(
+        (ch) => ragPreviewModal.applySettings[ch.settingKey]
+      );
+
+      let updatedSettingsMsg = '';
+      if (selectedSettings.length > 0) {
+        if (!isSuperAdmin) {
+          updatedSettingsMsg = ' (Cảnh báo: Chỉ Super Admin mới có quyền cập nhật tham số hệ thống).';
+        } else {
+          const settingsPayload = selectedSettings.map((ch) => {
+            const rawVal = (ragPreviewModal.settingValues[ch.settingKey] ?? '').trim();
+            const normalizedDigits = /^\d{1,3}(?:[.,]\d{3})+$/.test(rawVal)
+              ? rawVal.replace(/[.,]/g, '')
+              : rawVal;
+            const numVal = Number(normalizedDigits);
+            const canonicalKey = ch.settingKey === 'tax_exemption_threshold' ? 'exemption_threshold' : ch.settingKey;
+            return !isNaN(numVal) && normalizedDigits !== ''
+              ? { key: canonicalKey, numericValue: numVal }
+              : { key: canonicalKey, jsonValue: rawVal };
+          });
+          await adminApi.updateSettings({ settings: settingsPayload });
+          updatedSettingsMsg = ` & đã cập nhật ${selectedSettings.length} tham số hệ thống.`;
+
+          const settingsRes = await adminApi.getPublicSettings();
+          const settingsData = settingsRes?.data || (settingsRes as any);
+          if (settingsData) {
+            setTaxParams(prev => {
+              const next: TaxParametersConfig = {
+                ...prev,
+                personalDeductionMonthly: settingsData.personalDeductionMonthly || prev.personalDeductionMonthly,
+                personalDeductionYearly: settingsData.personalDeductionYearly || prev.personalDeductionYearly,
+                dependentDeductionMonthly: settingsData.dependentDeductionMonthly || prev.dependentDeductionMonthly,
+                dependentDeductionYearly: settingsData.dependentDeductionYearly || prev.dependentDeductionYearly,
+                baseSalary: settingsData.baseSalary || prev.baseSalary,
+                exemptionThreshold: settingsData.exemptionThreshold ?? prev.exemptionThreshold,
+                socialInsuranceRate: settingsData.insuranceRates?.social ?? prev.socialInsuranceRate,
+                healthInsuranceRate: settingsData.insuranceRates?.health ?? prev.healthInsuranceRate,
+                unemploymentInsuranceRate: settingsData.insuranceRates?.unemployment ?? prev.unemploymentInsuranceRate,
+                withholdingThreshold: settingsData.withholdingThreshold ?? prev.withholdingThreshold,
+                withholdingFlatRate: settingsData.withholdingFlatRate ?? prev.withholdingFlatRate,
+              };
+              setBaselineTaxParams(next);
+              return next;
+            });
+          }
+        }
+      }
+
+      const deactivatedCount = uploadRes.data?.deactivatedCount ?? deactivateDocumentIds.length;
+      showToast(
+        `✓ Đã nạp "${ragPreviewModal.code}" (${uploadRes.data?.chunksCount || 1} chunks)` +
+          (deactivatedCount > 0 ? `, vô hiệu hóa ${deactivatedCount} văn bản cũ` : '') +
+          updatedSettingsMsg
+      );
+      setRagPreviewModal(null);
+      await fetchRagDocuments();
+    } catch (err: any) {
+      console.error('Lỗi xác nhận nạp tài liệu RAG:', err);
+      alert(err.message || 'Lỗi khi nạp tài liệu vào kho RAG.');
     } finally {
       setIsUploadingDoc(false);
-      e.target.value = '';
+    }
+  };
+
+  // Bật / tắt trạng thái hiệu lực (is_active) của từng văn bản RAG
+  const handleToggleRagDocStatus = async (doc: RagLegalDocumentDto) => {
+    const currentIsActive = doc.isActive !== undefined ? Boolean(doc.isActive) : doc.is_active !== false;
+    const nextIsActive = !currentIsActive;
+    setTogglingDocId(doc.id);
+    try {
+      const res = await ragApi.updateDocumentStatus(doc.id, { isActive: nextIsActive });
+      if (res.success) {
+        setLegalDocuments((prev) =>
+          prev.map((item) =>
+            item.id === doc.id ? { ...item, isActive: nextIsActive, is_active: nextIsActive } : item
+          )
+        );
+        showToast(
+          nextIsActive
+            ? `✓ Đã kích hoạt lại hiệu lực tra cứu cho "${doc.code}".`
+            : `✓ Đã chuyển "${doc.code}" sang trạng thái Hết hiệu lực (bỏ qua khỏi truy vấn hiện hành).`
+        );
+      }
+    } catch (err: any) {
+      console.error('Lỗi cập nhật trạng thái văn bản RAG:', err);
+      showToast(err?.message || 'Không thể cập nhật trạng thái văn bản.');
+    } finally {
+      setTogglingDocId(null);
     }
   };
 
@@ -701,17 +901,46 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
   };
 
   const handleSaveBrackets = async () => {
-    console.log('BRACKETS_CONFIG_TO_SAVE:', bracketsConfig);
-    setIsSavingBrackets(true);
-    try {
-      const cleanBrackets: DynamicTaxBracket[] = bracketsConfig.map((item, idx) => ({
-        bracket: idx + 1,
-        min: Number(item.min || 0),
-        max: item.max !== null && item.max !== undefined && !isNaN(Number(item.max)) ? Number(item.max) : null,
-        rate: item.rate !== undefined && item.rate !== null && !isNaN(Number(item.rate)) ? Number(item.rate) : 0,
-      }));
+    const cleanBrackets: DynamicTaxBracket[] = bracketsConfig.map((item, idx) => ({
+      bracket: idx + 1,
+      min: Number(item.min || 0),
+      max: item.max !== null && item.max !== undefined && !isNaN(Number(item.max)) ? Number(item.max) : null,
+      rate: item.rate !== undefined && item.rate !== null && !isNaN(Number(item.rate)) ? Number(item.rate) : 0,
+    }));
 
-      const payload = {
+    const changes: Array<{ label: string; oldValue: string; newValue: string }> = [];
+    const maxLen = Math.max(baselineBracketsConfig.length, cleanBrackets.length);
+    for (let i = 0; i < maxLen; i++) {
+      const oldB = baselineBracketsConfig[i];
+      const newB = cleanBrackets[i];
+      const formatB = (b?: DynamicTaxBracket) =>
+        b
+          ? `${(b.min / 1e6).toLocaleString('vi-VN')}–${b.max !== null ? (b.max / 1e6).toLocaleString('vi-VN') + ' tr' : 'trở lên'} (${b.rate}%)`
+          : '(Chưa có)';
+      if (
+        !oldB ||
+        !newB ||
+        oldB.min !== newB.min ||
+        oldB.max !== newB.max ||
+        oldB.rate !== newB.rate
+      ) {
+        changes.push({
+          label: `Bậc thuế ${i + 1}`,
+          oldValue: formatB(oldB),
+          newValue: formatB(newB),
+        });
+      }
+    }
+
+    if (changes.length === 0) {
+      showToast('Không có thay đổi nào ở Biểu thuế lũy tiến so với cấu hình đang lưu.');
+      return;
+    }
+
+    setPendingSettingsDiff({
+      type: 'brackets',
+      changes,
+      payload: {
         settingKey: 'progressive_tax_brackets',
         jsonValue: cleanBrackets,
         settings: [
@@ -721,73 +950,112 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
           },
         ],
         progressiveTaxBrackets: cleanBrackets,
-      };
-
-      console.log('PAYLOAD_SENT_TO_API', payload);
-      await adminApi.updateSettings(payload);
-      showToast('🎉 Đã lưu và cập nhật Biểu thuế lũy tiến động thành công trên toàn hệ thống!');
-
-      // Tải lại ngay lập tức từ CSDL để kiểm chứng và đồng bộ State
-      try {
-        const refreshed = await adminApi.getPublicSettings();
-        const refreshedData = refreshed?.data || (refreshed as any);
-        const refreshedBrackets = refreshedData?.progressiveTaxBrackets 
-          || (refreshedData as any)?.data?.progressiveTaxBrackets
-          || (refreshedData?.taxBrackets ? refreshedData.taxBrackets.map((tb: any) => ({
-              bracket: tb.bracketLevel,
-              min: tb.monthlyMin,
-              max: tb.monthlyMax,
-              rate: tb.taxRate,
-            })) : null);
-        if (refreshedBrackets && Array.isArray(refreshedBrackets) && refreshedBrackets.length > 0) {
-          const formatted = refreshedBrackets.map((b: any, idx: number) => ({
-            bracket: idx + 1,
-            min: Number(b.min || 0),
-            max: b.max !== null && b.max !== undefined && b.max !== '' ? Number(b.max) : null,
-            rate: Number(
-              b.rate !== undefined && b.rate !== null && b.rate !== ''
-                ? b.rate
-                : b.taxRate !== undefined && b.taxRate !== null && b.taxRate !== ''
-                ? b.taxRate
-                : b.tax_rate !== undefined && b.tax_rate !== null && b.tax_rate !== ''
-                ? b.tax_rate
-                : 0
-            ),
-          }));
-          setBracketsConfig(formatted);
-        }
-      } catch (refreshErr) {
-        console.warn('Lỗi khi tải lại settings sau khi lưu:', refreshErr);
-      }
-    } catch (err: unknown) {
-      console.warn('Lỗi khi lưu biểu thuế:', err);
-      showToast('Không thể lưu biểu thuế lũy tiến. Vui lòng kiểm tra quyền Super Admin.');
-    } finally {
-      setIsSavingBrackets(false);
-    }
+      },
+    });
   };
 
   const handleSaveTaxParams = async () => {
+    const fieldSpecs: Array<{
+      field: keyof TaxParametersConfig;
+      key: string;
+      label: string;
+      unit: string;
+    }> = [
+      { field: 'personalDeductionMonthly', key: 'personal_deduction_monthly', label: 'Giảm trừ bản thân (tháng)', unit: 'VNĐ' },
+      { field: 'personalDeductionYearly', key: 'personal_deduction_yearly', label: 'Giảm trừ bản thân (năm)', unit: 'VNĐ' },
+      { field: 'dependentDeductionMonthly', key: 'dependent_deduction_monthly', label: 'Giảm trừ phụ thuộc (tháng)', unit: 'VNĐ' },
+      { field: 'dependentDeductionYearly', key: 'dependent_deduction_yearly', label: 'Giảm trừ phụ thuộc (năm)', unit: 'VNĐ' },
+      { field: 'baseSalary', key: 'base_salary', label: 'Mức lương cơ sở', unit: 'VNĐ' },
+      { field: 'exemptionThreshold', key: 'exemption_threshold', label: 'Ngưỡng miễn thuế', unit: 'VNĐ' },
+      { field: 'socialInsuranceRate', key: 'social_insurance_rate', label: 'Tỷ lệ BHXH bắt buộc', unit: '%' },
+      { field: 'healthInsuranceRate', key: 'health_insurance_rate', label: 'Tỷ lệ BHYT bắt buộc', unit: '%' },
+      { field: 'unemploymentInsuranceRate', key: 'unemployment_insurance_rate', label: 'Tỷ lệ BHTN bắt buộc', unit: '%' },
+      { field: 'withholdingThreshold', key: 'withholding_threshold', label: 'Ngưỡng khấu trừ vãng lai', unit: 'VNĐ' },
+      { field: 'withholdingFlatRate', key: 'withholding_flat_rate', label: 'Thuế suất khấu trừ vãng lai', unit: '%' },
+    ];
+
+    const changes = fieldSpecs
+      .filter((spec) => Number(taxParams[spec.field]) !== Number(baselineTaxParams[spec.field]))
+      .map((spec) => ({
+        label: spec.label,
+        oldValue: `${Number(baselineTaxParams[spec.field]).toLocaleString('vi-VN')} ${spec.unit}`,
+        newValue: `${Number(taxParams[spec.field]).toLocaleString('vi-VN')} ${spec.unit}`,
+      }));
+
+    if (changes.length === 0) {
+      showToast('Không có tham số nào thay đổi so với cấu hình đang lưu.');
+      return;
+    }
+
+    setPendingSettingsDiff({
+      type: 'params',
+      changes,
+      payload: {
+        settings: fieldSpecs.map((spec) => ({
+          key: spec.key,
+          numericValue: taxParams[spec.field],
+        })),
+      },
+    });
+  };
+
+  const handleConfirmPendingSettingsSave = async () => {
+    if (!pendingSettingsDiff) return;
+
+    if (pendingSettingsDiff.type === 'brackets') {
+      setIsSavingBrackets(true);
+    }
+    setIsConfirmingSettingsSave(true);
+
     try {
-      await adminApi.updateSettings({
-        settings: [
-          { key: 'personal_deduction_monthly', numericValue: taxParams.personalDeductionMonthly },
-          { key: 'personal_deduction_yearly', numericValue: taxParams.personalDeductionYearly },
-          { key: 'dependent_deduction_monthly', numericValue: taxParams.dependentDeductionMonthly },
-          { key: 'dependent_deduction_yearly', numericValue: taxParams.dependentDeductionYearly },
-          { key: 'base_salary', numericValue: taxParams.baseSalary },
-          { key: 'exemption_threshold', numericValue: taxParams.exemptionThreshold },
-          { key: 'social_insurance_rate', numericValue: taxParams.socialInsuranceRate },
-          { key: 'health_insurance_rate', numericValue: taxParams.healthInsuranceRate },
-          { key: 'unemployment_insurance_rate', numericValue: taxParams.unemploymentInsuranceRate },
-          { key: 'withholding_threshold', numericValue: taxParams.withholdingThreshold },
-          { key: 'withholding_flat_rate', numericValue: taxParams.withholdingFlatRate }
-        ]
-      });
-      showToast('Đã lưu và áp dụng toàn diện tham số thuế mới trên toàn hệ thống!');
+      await adminApi.updateSettings(pendingSettingsDiff.payload);
+
+      if (pendingSettingsDiff.type === 'brackets') {
+        showToast('🎉 Đã lưu và cập nhật Biểu thuế lũy tiến động thành công trên toàn hệ thống!');
+        try {
+          const refreshed = await adminApi.getPublicSettings();
+          const refreshedData = refreshed?.data || (refreshed as any);
+          const refreshedBrackets = refreshedData?.progressiveTaxBrackets
+            || (refreshedData as any)?.data?.progressiveTaxBrackets
+            || (refreshedData?.taxBrackets ? refreshedData.taxBrackets.map((tb: any) => ({
+                bracket: tb.bracketLevel,
+                min: tb.monthlyMin,
+                max: tb.monthlyMax,
+                rate: tb.taxRate,
+              })) : null);
+          if (refreshedBrackets && Array.isArray(refreshedBrackets) && refreshedBrackets.length > 0) {
+            const formatted = refreshedBrackets.map((b: any, idx: number) => ({
+              bracket: idx + 1,
+              min: Number(b.min || 0),
+              max: b.max !== null && b.max !== undefined && b.max !== '' ? Number(b.max) : null,
+              rate: Number(
+                b.rate !== undefined && b.rate !== null && b.rate !== ''
+                  ? b.rate
+                  : b.taxRate !== undefined && b.taxRate !== null && b.taxRate !== ''
+                  ? b.taxRate
+                  : b.tax_rate !== undefined && b.tax_rate !== null && b.tax_rate !== ''
+                  ? b.tax_rate
+                  : 0
+              ),
+            }));
+            setBracketsConfig(formatted);
+            setBaselineBracketsConfig(formatted.map((b: DynamicTaxBracket) => ({ ...b })));
+          }
+        } catch (refreshErr) {
+          console.warn('Lỗi khi tải lại settings sau khi lưu:', refreshErr);
+        }
+      } else {
+        setBaselineTaxParams({ ...taxParams });
+        showToast('Đã lưu và áp dụng toàn diện tham số thuế mới trên toàn hệ thống!');
+      }
+
+      setPendingSettingsDiff(null);
     } catch (err: unknown) {
-      console.warn('Lỗi khi lưu tham số thuế:', err);
-      showToast('Không thể lưu tham số thuế. Vui lòng kiểm tra quyền Super Admin.');
+      console.warn('Lỗi khi xác nhận lưu cấu hình:', err);
+      showToast('Không thể lưu cấu hình thuế. Vui lòng kiểm tra quyền Super Admin.');
+    } finally {
+      setIsSavingBrackets(false);
+      setIsConfirmingSettingsSave(false);
     }
   };
 
@@ -1518,7 +1786,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                   <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-400">VNĐ</span>
                 </div>
                 <p className="text-[11px] text-slate-400">
-                  Số thuế phát sinh thêm ≤ 50.000 VNĐ được miễn nộp
+                  Số thuế phát sinh thêm ≤ {Number(taxParams.exemptionThreshold || 0).toLocaleString('vi-VN')} VNĐ được miễn nộp
                 </p>
               </div>
             </div>
@@ -1835,12 +2103,18 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
 
                 <label className="bg-[#046a4e] hover:bg-[#03543e] text-white text-xs font-semibold px-4 py-2 rounded-xl flex items-center gap-2 transition-all cursor-pointer shadow-xs">
                   <Upload className="w-3.5 h-3.5 text-emerald-200" />
-                  <span>{isUploadingDoc ? 'Đang nạp...' : '+ Thêm tài liệu mới'}</span>
+                  <span>
+                    {isPreviewingDoc
+                      ? 'Đang phân tích AI...'
+                      : isUploadingDoc
+                      ? 'Đang nạp...'
+                      : '+ Thêm tài liệu mới'}
+                  </span>
                   <input
                     type="file"
                     accept=".pdf,.docx,.doc,.txt"
                     onChange={handleUploadRagFile}
-                    disabled={isUploadingDoc}
+                    disabled={isUploadingDoc || isPreviewingDoc}
                     className="hidden"
                   />
                 </label>
@@ -1897,60 +2171,106 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                   </p>
                   <label className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#046a4e] hover:bg-[#03543e] text-white text-xs font-semibold rounded-xl cursor-pointer shadow-xs">
                     <Upload className="w-3.5 h-3.5" />
-                    <span>Tải lên văn bản đầu tiên</span>
+                    <span>{isPreviewingDoc ? 'Đang phân tích AI...' : 'Tải lên văn bản đầu tiên'}</span>
                     <input
                       type="file"
                       accept=".pdf,.docx,.doc,.txt"
                       onChange={handleUploadRagFile}
-                      disabled={isUploadingDoc}
+                      disabled={isUploadingDoc || isPreviewingDoc}
                       className="hidden"
                     />
                   </label>
                 </div>
               ) : (
                 <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
-                  {legalDocuments.map((doc) => (
-                    <div
-                      key={doc.id}
-                      className="p-4 bg-white hover:bg-slate-50/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs transition-colors"
-                    >
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono font-bold text-purple-700 bg-purple-50 px-2 py-0.5 rounded text-[11px]">
-                            {doc.code}
-                          </span>
-                          <span className="text-[10px] text-slate-400 bg-slate-100 px-2 py-0.5 rounded-full">
-                            {doc.category || 'Thông tư Bộ Tài Chính'}
-                          </span>
-                          {doc.last_embedded_at && (
-                            <span className="text-[10px] text-slate-400">
-                              • Nạp lúc: {new Date(doc.last_embedded_at).toLocaleDateString('vi-VN')}
+                  {legalDocuments.map((doc) => {
+                    const isDocActive = doc.isActive !== undefined ? Boolean(doc.isActive) : doc.is_active !== false;
+                    const fromYear = doc.effectiveFromYear ?? doc.effective_from_year ?? null;
+                    const toYear = doc.effectiveToYear ?? doc.effective_to_year ?? null;
+                    const effectiveLabel =
+                      fromYear || toYear
+                        ? `${fromYear ?? 'Trước'} – ${toYear ?? 'Nay'}`
+                        : 'Chưa gắn mốc năm';
+
+                    return (
+                      <div
+                        key={doc.id}
+                        className={`p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs transition-colors ${
+                          isDocActive
+                            ? 'bg-white hover:bg-slate-50/60'
+                            : 'bg-slate-50/80 opacity-80 hover:bg-slate-100/70'
+                        }`}
+                      >
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-bold text-purple-700 bg-purple-50 px-2 py-0.5 rounded text-[11px]">
+                              {doc.code}
                             </span>
-                          )}
+                            <span className="text-[10px] text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
+                              {doc.category || 'Thông tư Bộ Tài Chính'}
+                            </span>
+                            <span className="text-[10px] font-medium text-blue-700 bg-blue-50 border border-blue-100 px-2 py-0.5 rounded-full">
+                              Hiệu lực: {effectiveLabel}
+                            </span>
+                            <span
+                              className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                                isDocActive
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : 'bg-amber-50 text-amber-700 border-amber-200'
+                              }`}
+                            >
+                              {isDocActive ? 'Đang hiệu lực' : 'Hết hiệu lực'}
+                            </span>
+                            {doc.last_embedded_at && (
+                              <span className="text-[10px] text-slate-400">
+                                • Nạp lúc: {new Date(doc.last_embedded_at).toLocaleDateString('vi-VN')}
+                              </span>
+                            )}
+                          </div>
+                          <p className={`font-semibold ${isDocActive ? 'text-slate-900' : 'text-slate-500 line-through'}`}>
+                            {doc.title}
+                          </p>
                         </div>
-                        <p className="font-semibold text-slate-900">{doc.title}</p>
-                      </div>
 
-                      <div className="flex items-center gap-3 shrink-0 text-slate-500 text-[11px]">
-                        <span className="font-medium bg-slate-100 px-2 py-0.5 rounded-lg">
-                          <strong className="text-purple-700">{doc.chunks_count || doc.chunksCount || 0}</strong> Chunks
-                        </span>
-                        <span className="inline-flex items-center gap-1 text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full font-semibold border border-emerald-200">
-                          <Check className="w-3 h-3" />
-                          <span>{doc.vector_status || 'Ready'}</span>
-                        </span>
+                        <div className="flex items-center gap-3 shrink-0 text-slate-500 text-[11px]">
+                          <span className="font-medium bg-slate-100 px-2 py-0.5 rounded-lg">
+                            <strong className="text-purple-700">{doc.chunks_count || doc.chunksCount || 0}</strong> Chunks
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full font-semibold border border-emerald-200">
+                            <Check className="w-3 h-3" />
+                            <span>{doc.vector_status || 'Ready'}</span>
+                          </span>
 
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteDocument(doc.id, doc.title)}
-                          title="Xóa văn bản khỏi kho RAG"
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer ml-1"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={isDocActive}
+                            disabled={togglingDocId === doc.id}
+                            onClick={() => handleToggleRagDocStatus(doc)}
+                            title={isDocActive ? 'Chuyển sang Hết hiệu lực' : 'Kích hoạt lại hiệu lực'}
+                            className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer disabled:opacity-50 ${
+                              isDocActive ? 'bg-emerald-600' : 'bg-slate-300'
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform shadow-xs ${
+                                isDocActive ? 'translate-x-4.5' : 'translate-x-1'
+                              }`}
+                            />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteDocument(doc.id, doc.title)}
+                            title="Xóa văn bản khỏi kho RAG"
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer ml-1"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -2834,6 +3154,348 @@ export const AdminPage: React.FC<AdminPageProps> = ({ onNavigate }) => {
                 className="bg-[#046a4e] hover:bg-[#03543e] text-white text-xs font-bold px-6 py-2 rounded-xl disabled:opacity-50 cursor-pointer"
               >
                 {isSyncing ? 'Vui lòng chờ...' : 'Đã hiểu & Đóng'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Human-in-the-Loop: Tiền phân tích & Xác nhận nạp Văn bản Pháp lý RAG */}
+      {ragPreviewModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-2xl w-full p-6 space-y-5 my-8 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-purple-600" />
+                  <h3 className="text-base font-bold text-slate-900">
+                    Xác nhận Tác động Pháp lý trước khi Nạp RAG (Human-in-the-Loop)
+                  </h3>
+                </div>
+                <p className="text-xs text-slate-500 mt-1">
+                  Tệp: <span className="font-mono font-semibold text-slate-700">{ragPreviewModal.file.name}</span> • Dự kiến{' '}
+                  <strong>{ragPreviewModal.preview.chunksCountPreview}</strong> chunks
+                  {ragPreviewModal.preview.usedFallback ? ' (Phân tích Regex dự phòng)' : ' (Phân tích AI Gemini)'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isUploadingDoc && setRagPreviewModal(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* 1. Metadata có thể chỉnh sửa */}
+            <div className="space-y-3 bg-slate-50/70 border border-slate-200 rounded-xl p-4 text-xs">
+              <h4 className="font-bold text-slate-800 uppercase tracking-wider text-[11px]">
+                1. Siêu dữ liệu & Phạm vi Hiệu lực Văn bản
+              </h4>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Số hiệu văn bản</label>
+                  <input
+                    type="text"
+                    value={ragPreviewModal.code}
+                    onChange={(e) => setRagPreviewModal({ ...ragPreviewModal, code: e.target.value })}
+                    className="w-full bg-white border border-slate-200 rounded-lg px-3 py-1.5 font-mono font-semibold text-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Phân loại</label>
+                  <input
+                    type="text"
+                    value={ragPreviewModal.category}
+                    onChange={(e) => setRagPreviewModal({ ...ragPreviewModal, category: e.target.value })}
+                    className="w-full bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-slate-800"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-600 mb-1">Trích yếu / Tiêu đề văn bản</label>
+                <input
+                  type="text"
+                  value={ragPreviewModal.title}
+                  onChange={(e) => setRagPreviewModal({ ...ragPreviewModal, title: e.target.value })}
+                  className="w-full bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-slate-800"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Hiệu lực từ năm</label>
+                  <input
+                    type="number"
+                    placeholder="VD: 2026"
+                    value={ragPreviewModal.effectiveFromYear}
+                    onChange={(e) => setRagPreviewModal({ ...ragPreviewModal, effectiveFromYear: e.target.value })}
+                    className="w-full bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-600 mb-1">Đến hết năm (để trống = Nay)</label>
+                  <input
+                    type="number"
+                    placeholder="Để trống nếu đang áp dụng"
+                    value={ragPreviewModal.effectiveToYear}
+                    onChange={(e) => setRagPreviewModal({ ...ragPreviewModal, effectiveToYear: e.target.value })}
+                    className="w-full bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-slate-800"
+                  />
+                </div>
+              </div>
+
+              {ragPreviewModal.preview.extractedMetadata.summary && (
+                <p className="text-[11px] text-slate-600 bg-white border border-slate-200 rounded-lg p-2.5 leading-relaxed">
+                  <strong>Tóm tắt AI:</strong> {ragPreviewModal.preview.extractedMetadata.summary}
+                </p>
+              )}
+            </div>
+
+            {/* 2. Cảnh báo xung đột văn bản cũ */}
+            <div className="space-y-2.5 bg-amber-50/70 border border-amber-200 rounded-xl p-4 text-xs">
+              <div className="flex items-center gap-2 text-amber-800 font-bold text-[11px] uppercase tracking-wider">
+                <AlertTriangle className="w-4 h-4 text-amber-600" />
+                <span>2. Văn bản cũ có dấu hiệu bị Thay thế / Hết hiệu lực</span>
+              </div>
+              {ragPreviewModal.preview.replacedDocuments.length === 0 ? (
+                <p className="text-[11px] text-amber-800/80">
+                  Không phát hiện văn bản cũ nào đang có trong kho bị văn bản này bãi bỏ hoặc thay thế.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {ragPreviewModal.preview.replacedDocuments.map((conflict) => (
+                    <label
+                      key={conflict.id}
+                      className="flex items-start gap-2.5 bg-white border border-amber-200 rounded-lg p-2.5 cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={Boolean(ragPreviewModal.deactivateIds[conflict.id])}
+                        onChange={(e) =>
+                          setRagPreviewModal({
+                            ...ragPreviewModal,
+                            deactivateIds: {
+                              ...ragPreviewModal.deactivateIds,
+                              [conflict.id]: e.target.checked,
+                            },
+                          })
+                        }
+                        className="mt-0.5 rounded border-amber-400 text-[#046a4e]"
+                      />
+                      <div className="flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-bold text-slate-900">{conflict.code}</span>
+                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-semibold">
+                            {conflict.conflictType === 'repealed' ? 'Bị bãi bỏ / Thay thế' : 'Bị sửa đổi'}
+                          </span>
+                          {!conflict.isActive && (
+                            <span className="text-[10px] text-slate-400">(Đã tắt trước đó)</span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-600 mt-0.5">{conflict.title}</p>
+                        <p className="text-[10px] text-amber-700 mt-0.5">
+                          Tick để chuyển trạng thái văn bản này sang <strong>Hết hiệu lực</strong> khi lưu.
+                        </p>
+                      </div>
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* 3. Đề xuất cập nhật System Settings */}
+            <div className="space-y-2.5 bg-purple-50/70 border border-purple-200 rounded-xl p-4 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-purple-900 font-bold text-[11px] uppercase tracking-wider">
+                  3. Đề xuất Cập nhật Cấu hình Tham số Thuế (System Settings)
+                </span>
+                {!isSuperAdmin && ragPreviewModal.preview.proposedSettingChanges.length > 0 && (
+                  <span className="text-[10px] text-amber-700 font-semibold">
+                    (Yêu cầu quyền Super Admin để áp dụng)
+                  </span>
+                )}
+              </div>
+
+              {ragPreviewModal.preview.proposedSettingChanges.length === 0 ? (
+                <p className="text-[11px] text-purple-900/75">
+                  Văn bản không đề xuất thay đổi định lượng nào đối với các tham số giảm trừ hoặc biểu thuế hiện hành.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {ragPreviewModal.preview.proposedSettingChanges.map((change) => (
+                    <div
+                      key={change.settingKey}
+                      className="bg-white border border-purple-200 rounded-lg p-3 space-y-2"
+                    >
+                      <label className="flex items-center justify-between gap-3 cursor-pointer">
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            disabled={!isSuperAdmin}
+                            checked={Boolean(ragPreviewModal.applySettings[change.settingKey])}
+                            onChange={(e) =>
+                              setRagPreviewModal({
+                                ...ragPreviewModal,
+                                applySettings: {
+                                  ...ragPreviewModal.applySettings,
+                                  [change.settingKey]: e.target.checked,
+                                },
+                              })
+                            }
+                            className="rounded border-purple-400 text-[#046a4e]"
+                          />
+                          <span className="font-bold text-slate-900">{change.label}</span>
+                        </div>
+                        <span className="text-[10px] text-slate-400 font-mono">{change.settingKey}</span>
+                      </label>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center text-[11px]">
+                        <div className="bg-slate-50 px-2.5 py-1.5 rounded border border-slate-200">
+                          <span className="text-slate-400">Giá trị cũ: </span>
+                          <strong className="text-slate-700">
+                            {change.oldValue !== null && change.oldValue !== undefined
+                              ? `${Number(change.oldValue).toLocaleString('vi-VN')} ${change.unit}`
+                              : 'Chưa thiết lập'}
+                          </strong>
+                        </div>
+                        <div className="flex items-center justify-center text-purple-600 font-bold">
+                          <ArrowRight className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <input
+                            type="text"
+                            value={ragPreviewModal.settingValues[change.settingKey] ?? ''}
+                            onChange={(e) =>
+                              setRagPreviewModal({
+                                ...ragPreviewModal,
+                                settingValues: {
+                                  ...ragPreviewModal.settingValues,
+                                  [change.settingKey]: e.target.value,
+                                },
+                              })
+                            }
+                            className="w-full bg-purple-50/50 border border-purple-200 rounded px-2.5 py-1 font-bold text-purple-900"
+                          />
+                        </div>
+                      </div>
+                      <p className="text-[10px] text-slate-500 italic">Trích dẫn: {change.citation}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                disabled={isUploadingDoc}
+                onClick={() => setRagPreviewModal(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Hủy bỏ
+              </button>
+              <button
+                type="button"
+                disabled={isUploadingDoc}
+                onClick={handleConfirmRagUpload}
+                className="px-5 py-2 rounded-xl bg-[#046a4e] hover:bg-[#03543e] text-white text-xs font-bold flex items-center gap-2 disabled:opacity-50 cursor-pointer"
+              >
+                {isUploadingDoc ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    <span>Đang nạp & sinh Vector...</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Xác nhận Lưu Văn bản & Áp dụng</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Human-in-the-Loop: Bảng đối chiếu Thay đổi Tham số Thuế trước khi Lưu */}
+      {pendingSettingsDiff && (
+        <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-xl w-full p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-5 h-5 text-amber-500 shrink-0" />
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    Xác nhận Thay đổi Cấu hình Thuế Hệ thống
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Kiểm tra kỹ bảng đối chiếu Giá trị cũ → Giá trị mới trước khi áp dụng toàn nền tảng.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isConfirmingSettingsSave}
+                onClick={() => setPendingSettingsDiff(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="border border-slate-200 rounded-xl overflow-hidden text-xs">
+              <table className="w-full text-left border-collapse">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                  <tr>
+                    <th className="px-3.5 py-2.5">Tham số / Bậc thuế</th>
+                    <th className="px-3.5 py-2.5">Giá trị cũ</th>
+                    <th className="px-3.5 py-2.5">Giá trị mới</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {pendingSettingsDiff.changes.map((c, idx) => (
+                    <tr key={idx} className="hover:bg-slate-50/50">
+                      <td className="px-3.5 py-2.5 font-semibold text-slate-800">{c.label}</td>
+                      <td className="px-3.5 py-2.5 text-slate-500 line-through">{c.oldValue}</td>
+                      <td className="px-3.5 py-2.5 font-bold text-[#046a4e]">{c.newValue}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-[11px] text-amber-800 leading-relaxed">
+              <strong>Lưu ý tác động:</strong> Thay đổi này sẽ có hiệu lực ngay lập tức đối với Công cụ tính thuế, Rule Engine thẩm tra và Trợ lý AI ThuTra khi tư vấn kỳ tính thuế hiện hành.
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={isConfirmingSettingsSave}
+                onClick={() => setPendingSettingsDiff(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Quay lại chỉnh sửa
+              </button>
+              <button
+                type="button"
+                disabled={isConfirmingSettingsSave}
+                onClick={handleConfirmPendingSettingsSave}
+                className="px-5 py-2 rounded-xl bg-[#046a4e] hover:bg-[#03543e] text-white text-xs font-bold flex items-center gap-2 disabled:opacity-50 cursor-pointer"
+              >
+                {isConfirmingSettingsSave ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    <span>Đang lưu...</span>
+                  </>
+                ) : (
+                  <>
+                    <Save className="w-3.5 h-3.5" />
+                    <span>Xác nhận Lưu Cấu hình</span>
+                  </>
+                )}
               </button>
             </div>
           </div>

@@ -16,6 +16,7 @@ export interface ChatHistoryItem {
 export interface AskChatRequestDto {
   message: string;
   history?: ChatHistoryItem[];
+  taxYear?: number;
 }
 
 export interface AskChatResponseDto {
@@ -27,6 +28,7 @@ export interface AskChatResponseDto {
 export interface StreamChatOptions {
   message: string;
   history?: ChatHistoryItem[];
+  taxYear?: number;
   signal?: AbortSignal;
   onChunk: (chunk: string) => void;
   onDone?: (data: AskChatResponseDto) => void;
@@ -64,7 +66,7 @@ export const chatApi = {
    * POST /chat/stream
    */
   async askStream(options: StreamChatOptions): Promise<AskChatResponseDto> {
-    const { message, history, signal, onChunk, onDone, onError } = options;
+    const { message, history, taxYear, signal, onChunk, onDone, onError } = options;
     const url = `${API_BASE_URL}/chat/stream`;
     const token = storageUtil.getAccessToken();
 
@@ -82,7 +84,7 @@ export const chatApi = {
       const response = await fetch(url, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ message, history }),
+        body: JSON.stringify({ message, history, ...(taxYear ? { taxYear } : {}) }),
         signal,
       });
 
