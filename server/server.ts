@@ -6,6 +6,7 @@
 import { app } from './app';
 import { env } from './config/env.config';
 import { pool, checkDatabaseConnection } from './config/database';
+import { deadlineAlertService } from './services/deadline-alert.service';
 
 async function bootstrap() {
   console.log('------------------------------------------------------------');
@@ -23,9 +24,11 @@ async function bootstrap() {
     console.log('------------------------------------------------------------');
   });
 
-  // Xử lý dừng máy chủ an toàn (Graceful Shutdown)
+  deadlineAlertService.startScheduler();
+
   const shutdown = async (signal: string) => {
     console.log(`\n[${signal}] Nhận tín hiệu dừng máy chủ. Đang giải phóng tài nguyên...`);
+    deadlineAlertService.stopScheduler();
     server.close(async () => {
       try {
         await pool.end();

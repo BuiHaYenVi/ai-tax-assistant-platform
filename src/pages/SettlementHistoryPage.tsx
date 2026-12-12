@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { 
   History, 
   ArrowRight, 
@@ -23,8 +23,10 @@ import {
 import type { ScreenType } from '../App';
 import { useAuth } from '../contexts/AuthContext';
 import { useTaxFiling } from '../contexts/TaxFilingContext';
+import { adminApi } from '../services/admin.api';
 import { cleanPayerName, build02QttXml, downloadXmlFile, get02QttXmlFileName } from '../utils/xmlExporter';
 import { printSettlementReport, downloadSettlementPdfFile, getSettlementPdfFileName } from '../utils/pdfReportExporter';
+import { resolveProfileObligation, resolveTaxSettlement } from '../utils/taxSettlementUtils';
 import type { TaxSettlementExportData } from '../types/export.types';
 
 interface SettlementHistoryPageProps {
@@ -134,19 +136,42 @@ export const SettlementHistoryPage: React.FC<SettlementHistoryPageProps> = ({
   onNavigateToWizard2
 }) => {
   const { user } = useAuth();
-  const { 
-    activeProfile, 
-    profilesList, 
-    incomeSources, 
-    dependents, 
-    documents, 
-    latestAuditResult 
+  const {
+    activeProfile,
+    selectedTaxYear,
+    profilesList,
+    incomeSources,
+    dependents,
+    documents,
+    latestAuditResult,
+    setSelectedTaxYear,
   } = useTaxFiling();
 
   const [filter, setFilter] = useState<'all' | 'draft' | 'refunded' | 'authorized'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedRecord, setSelectedRecord] = useState<SettlementRecord | null>(null);
+  const [switchingRecordId, setSwitchingRecordId] = useState<string | null>(null);
   const [showSampleReference, setShowSampleReference] = useState(false);
+  const [dynamicPersonalYearly, setDynamicPersonalYearly] = useState<number>(132000000);
+  const [dynamicExemptionThreshold, setDynamicExemptionThreshold] = useState<number>(50000);
+
+  useEffect(() => {
+    let mounted = true;
+    adminApi.getPublicSettings()
+      .then((res) => {
+        if (!mounted || !res.success || !res.data) return;
+        if (res.data.personalDeductionYearly) {
+          setDynamicPersonalYearly(Number(res.data.personalDeductionYearly));
+        }
+        if (res.data.exemptionThreshold !== undefined && res.data.exemptionThreshold !== null) {
+          setDynamicExemptionThreshold(Number(res.data.exemptionThreshold));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   // Xây dựng danh sách hồ sơ quyết toán THỰC TẾ của người dùng hiện tại (Không trộn lẫn hồ sơ mẫu)
   const realSettlementRecords = useMemo<SettlementRecord[]>(() => {
@@ -158,11 +183,12 @@ export const SettlementHistoryPage: React.FC<SettlementHistoryPageProps> = ({
       const calc = latestAuditResult?.calculation;
       const fin = activeProfile.financialSummary;
 
+      const obligation = resolveProfileObligation(calc, fin);
       const totalTaxableIncome = calc ? calc.grossIncome : (fin?.totalTaxableIncome || 0);
-      const taxWithheld = calc ? calc.taxDeducted : (fin?.taxWithheldTotal || 0);
-      const actualTaxDue = calc ? calc.taxLiability : (fin?.taxPayable || 0);
-      const refundAmount = calc ? calc.taxRefund : (fin?.taxBalance && fin.taxBalance > 0 ? fin.taxBalance : 0);
-      const payableAmount = calc ? calc.taxPayable : (fin?.taxBalance && fin.taxBalance < 0 ? Math.abs(fin.taxBalance) : 0);
+      const taxWithheld = obligation.taxDeducted;
+      const actualTaxDue = obligation.taxLiability;
+      const refundAmount = obligation.taxRefund;
+      const payableAmount = obligation.taxPayable;
 
       const isSubmitted = activeProfile.filingStatus === 'submitted';
       const isAccepted = activeProfile.filingStatus === 'accepted' || activeProfile.filingStatus === 'refund_processed';
@@ -245,8 +271,9 @@ export const SettlementHistoryPage: React.FC<SettlementHistoryPageProps> = ({
     (profilesList || []).forEach(p => {
       if (p.id !== activeProfile?.id && !records.some(r => r.year === p.taxYear)) {
         const fin = p.financialSummary;
-        const refund = fin?.taxBalance && fin.taxBalance > 0 ? fin.taxBalance : 0;
-        const payable = fin?.taxBalance && fin.taxBalance < 0 ? Math.abs(fin.taxBalance) : 0;
+        const obligation = resolveProfileObligation(null, fin);
+        const refund = obligation.taxRefund;
+        const payable = obligation.taxPayable;
         const isSubmitted = p.filingStatus === 'submitted';
         const isAccepted = p.filingStatus === 'accepted' || p.filingStatus === 'refund_processed';
 
@@ -318,7 +345,13 @@ export const SettlementHistoryPage: React.FC<SettlementHistoryPageProps> = ({
       .filter(r => r.status === 'completed_refunded')
       .reduce((acc, r) => acc + (r.refundAmount || 0), 0);
 
-    const activeRec = realSettlementRecords.find(r => r.year === (activeProfile?.taxYear || new Date().getFullYear())) || realSettlementRecords[0] || null;
+    const currentYear = selectedTaxYear ?? activeProfile?.taxYear ?? new Date().getFullYear();
+    const activeRec =
+      realSettlementRecords.find(
+        (r) => r.id === activeProfile?.id || Number(r.year) === Number(currentYear)
+      ) ||
+      realSettlementRecords[0] ||
+      null;
     const years = realSettlementRecords.map(r => r.year);
     const minYear = years.length > 0 ? Math.min(...years) : (activeProfile?.taxYear || new Date().getFullYear());
     const maxYear = years.length > 0 ? Math.max(...years) : (activeProfile?.taxYear || new Date().getFullYear());
@@ -337,38 +370,55 @@ export const SettlementHistoryPage: React.FC<SettlementHistoryPageProps> = ({
     };
   }, [realSettlementRecords, activeProfile]);
 
+  const missingPersonalFields = useMemo(() => {
+    const missing: string[] = [];
+    if (!user?.fullName?.trim()) missing.push('Họ và tên');
+    if (!user?.mst?.trim()) missing.push('Mã số thuế cá nhân');
+    if (!user?.cccd?.trim()) missing.push('Số CCCD/CMND');
+    if (!user?.phone?.trim()) missing.push('Số điện thoại');
+    if (!user?.address?.trim()) missing.push('Địa chỉ cư trú');
+    return missing;
+  }, [user]);
+
   // Chuẩn bị dữ liệu xuất hồ sơ chuẩn XML / PDF
   const prepareExportDataForRecord = (record: SettlementRecord): TaxSettlementExportData => {
     const isCurrentActive = record.id === activeProfile?.id;
     const calc = isCurrentActive ? latestAuditResult?.calculation : undefined;
     const fin = isCurrentActive ? activeProfile?.financialSummary : undefined;
+    const obligation = isCurrentActive
+      ? resolveProfileObligation(calc, fin)
+      : resolveTaxSettlement({
+          taxLiability: record.actualTaxDue,
+          taxDeducted: record.taxWithheld,
+        });
 
     return {
       taxpayer: {
-        fullName: user?.fullName || 'Người nộp thuế',
-        mst: user?.mst || '8492019482',
-        cccd: user?.cccd || '079090001234',
-        phone: user?.phone || '0909123456',
-        email: user?.email || 'user@example.com',
-        address: user?.address || 'TP. Hồ Chí Minh',
-        taxDepartmentCode: activeProfile?.taxDepartmentCode || '701',
-        taxDepartmentName: record.taxOffice,
+        fullName: user?.fullName?.trim() || '',
+        mst: user?.mst?.trim() || '',
+        cccd: user?.cccd?.trim() || '',
+        phone: user?.phone?.trim() || '',
+        email: user?.email?.trim() || '',
+        address: user?.address?.trim() || '',
+        taxDepartmentCode: activeProfile?.taxDepartmentCode || user?.taxDepartmentCode || '',
+        taxDepartmentName: record.taxOffice || '',
       },
       financial: {
         taxYear: record.year,
         grossIncome: record.totalTaxableIncome,
-        personalDeduction: calc?.personalDeduction || fin?.personalDeductionAmount || 132000000,
+        personalDeduction: calc?.personalDeduction || fin?.personalDeductionAmount || dynamicPersonalYearly,
         dependentDeduction: calc?.dependentDeduction || fin?.dependentDeductionAmount || 0,
         insuranceDeduction: calc?.insuranceDeduction || fin?.insuranceDeductionAmount || 0,
         charityDeduction: calc?.charityDeduction || fin?.charityDeductionAmount || 0,
         voluntaryPensionDeduction: calc?.voluntaryPensionDeduction || 0,
-        totalDeductions: calc?.totalDeductions || 132000000,
-        taxableIncome: calc?.taxableIncome || Math.max(0, record.totalTaxableIncome - 132000000),
-        taxLiability: record.actualTaxDue,
-        taxDeducted: record.taxWithheld,
-        taxRefund: record.refundAmount,
-        taxPayable: record.payableAmount || 0,
-        isExemptUnder50k: Boolean(calc?.isExemptUnder50k),
+        totalDeductions: calc?.totalDeductions || (fin?.personalDeductionAmount || dynamicPersonalYearly),
+        taxableIncome: calc?.taxableIncome || Math.max(0, record.totalTaxableIncome - (fin?.personalDeductionAmount || dynamicPersonalYearly)),
+        taxLiability: obligation.taxLiability,
+        taxDeducted: obligation.taxDeducted,
+        taxRefund: obligation.taxRefund,
+        taxPayable: obligation.taxPayable,
+        isExemptUnder50k: obligation.isExemptUnder50k,
+        exemptionThreshold: dynamicExemptionThreshold,
         appliedBracket: calc?.appliedBracket || 1,
         bracketDetails: calc?.bracketDetails || [],
       },
@@ -379,7 +429,7 @@ export const SettlementHistoryPage: React.FC<SettlementHistoryPageProps> = ({
           userId: user?.id || 'usr-1',
           category: 'salary_contract' as const,
           payerName: record.companyName || 'Tổ chức chi trả',
-          payerMst: record.companyMst || '0101248141',
+          payerMst: record.companyMst || '',
           totalIncomeGross: record.totalTaxableIncome,
           totalTaxableIncome: record.totalTaxableIncome,
           taxWithheld: record.taxWithheld,
@@ -435,9 +485,16 @@ export const SettlementHistoryPage: React.FC<SettlementHistoryPageProps> = ({
     else if (onNavigateToDashboard) onNavigateToDashboard();
   };
 
-  const handleContinueSettlement = () => {
-    if (onNavigate) onNavigate('wizard_step2');
-    else if (onNavigateToWizard2) onNavigateToWizard2();
+  const handleContinueSettlement = async (record: SettlementRecord) => {
+    if (switchingRecordId) return;
+    setSwitchingRecordId(record.id);
+    try {
+      await setSelectedTaxYear(record.year, record.isRealProfile ? record.id : undefined);
+      if (onNavigate) onNavigate('wizard_step2');
+      else if (onNavigateToWizard2) onNavigateToWizard2();
+    } finally {
+      setSwitchingRecordId(null);
+    }
   };
 
   return (
@@ -561,6 +618,31 @@ export const SettlementHistoryPage: React.FC<SettlementHistoryPageProps> = ({
           </div>
         </div>
       </div>
+
+      {missingPersonalFields.length > 0 && (
+        <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <div className="font-bold text-amber-950">
+                Hồ sơ cá nhân còn thiếu thông tin người nộp thuế ({missingPersonalFields.join(', ')})
+              </div>
+              <p className="text-amber-900 text-[11px] leading-relaxed">
+                Các trường chưa cập nhật sẽ để trống trong tờ khai XML và phiếu giải trình PDF khi xuất. Bạn có thể bổ sung tại phần Cài đặt tài khoản hoặc đối chiếu từ chứng từ.
+              </p>
+            </div>
+          </div>
+          {onNavigate && (
+            <button
+              type="button"
+              onClick={() => onNavigate('settings')}
+              className="px-3 py-1.5 bg-amber-700 hover:bg-amber-800 text-white font-semibold rounded-xl text-[11px] shrink-0 self-start sm:self-center cursor-pointer transition-colors"
+            >
+              Cập nhật hồ sơ NNT
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Filter & Search Toolbar */}
       <div className="bg-white border border-slate-200/90 rounded-2xl p-3.5 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -732,11 +814,13 @@ export const SettlementHistoryPage: React.FC<SettlementHistoryPageProps> = ({
                       <h3 className="font-extrabold text-slate-900 text-sm sm:text-base tracking-tight">
                         {record.title}
                       </h3>
-                      {record.isRealProfile && (
-                        <span className="text-[10px] bg-emerald-100 text-emerald-800 font-bold px-2 py-0.5 rounded-full">
-                          Hồ sơ hiện hành
-                        </span>
-                      )}
+                      {record.isRealProfile &&
+                        (record.id === activeProfile?.id ||
+                          Number(record.year) === Number(selectedTaxYear ?? activeProfile?.taxYear)) && (
+                          <span className="text-[10px] bg-emerald-100 text-emerald-800 font-bold px-2 py-0.5 rounded-full">
+                            Hồ sơ hiện hành
+                          </span>
+                        )}
                       {record.isReference && (
                         <span className="text-[10px] bg-slate-100 text-slate-600 font-medium px-2 py-0.5 rounded-full">
                           Tham khảo năm trước
@@ -806,7 +890,7 @@ export const SettlementHistoryPage: React.FC<SettlementHistoryPageProps> = ({
                   ) : record.payableAmount && record.payableAmount > 0 ? (
                     <div>
                       <div className="text-lg sm:text-xl font-black text-rose-600">
-                        -{new Intl.NumberFormat('vi-VN').format(record.payableAmount)} đ
+                        {new Intl.NumberFormat('vi-VN').format(record.payableAmount)} đ
                       </div>
                       <span className="text-[11px] text-slate-500 font-medium block mt-0.5">
                         Số thuế phát sinh cần nộp vào NSNN
@@ -859,10 +943,13 @@ export const SettlementHistoryPage: React.FC<SettlementHistoryPageProps> = ({
                   <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
                     <button
                       type="button"
-                      onClick={handleContinueSettlement}
-                      className="bg-[#046a4e] hover:bg-[#03543e] active:scale-[0.99] text-white text-xs font-bold px-4 py-2.5 rounded-xl transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
+                      disabled={switchingRecordId === record.id}
+                      onClick={() => void handleContinueSettlement(record)}
+                      className="bg-[#046a4e] hover:bg-[#03543e] disabled:opacity-60 active:scale-[0.99] text-white text-xs font-bold px-4 py-2.5 rounded-xl transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
                     >
-                      <span>Tiếp tục quyết toán</span>
+                      <span>
+                        {switchingRecordId === record.id ? 'Đang chuyển kỳ...' : 'Tiếp tục quyết toán'}
+                      </span>
                       <ArrowRight className="w-4 h-4 text-emerald-200" />
                     </button>
 
@@ -997,11 +1084,13 @@ export const SettlementHistoryPage: React.FC<SettlementHistoryPageProps> = ({
               {selectedRecord.isRealProfile ? (
                 <button
                   type="button"
+                  disabled={switchingRecordId === selectedRecord.id}
                   onClick={() => {
+                    const target = selectedRecord;
                     setSelectedRecord(null);
-                    handleContinueSettlement();
+                    void handleContinueSettlement(target);
                   }}
-                  className="bg-[#046a4e] hover:bg-[#03543e] text-white text-xs font-semibold px-4 py-2 rounded-xl transition-colors cursor-pointer"
+                  className="bg-[#046a4e] hover:bg-[#03543e] disabled:opacity-60 text-white text-xs font-semibold px-4 py-2 rounded-xl transition-colors cursor-pointer"
                 >
                   Mở tờ khai {selectedRecord.year} →
                 </button>

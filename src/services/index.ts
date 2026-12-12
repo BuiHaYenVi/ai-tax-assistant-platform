@@ -10,5 +10,6 @@ export { profileApi } from './profile.api';
 export { taxDeclarationApi } from './tax-declaration.api';
 export { documentApi } from './document.api';
 export { auditApi } from './audit.api';
-export { adminApi } from './admin.api';
+export { adminApi, ragApi } from './admin.api';
 export { chatApi } from './chat.api';
+export { notificationApi } from './notification.api';

@@ -84,10 +84,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
         </div>
       </div>
 
-      {/* Main Dashboard Widgets */}
       <TaxDeadlineBanner
         onViewMissingDocs={() => setIsMissingDocsOpen(true)}
-        onExportDeclaration={() => onNavigate?.('wizard_step3')}
+        onExportDeclaration={(targetStep) => onNavigate?.(targetStep || 'wizard_step3')}
       />
 
       <KpiCards onShowDeductionDetails={() => setIsDeductionOpen(true)} />

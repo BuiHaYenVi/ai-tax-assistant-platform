@@ -22,6 +22,15 @@ export interface TaxBracketDto {
   isActive: boolean;
 }
 
+export interface SettlementDeadlineConfigDto {
+  month: number;
+  day: number;
+  shiftOnHoliday: boolean;
+  holidays: string[];
+  yearOverrides: Record<string, string>;
+  latePaymentDailyRate: number;
+}
+
 export interface PublicSettingsResponseDto {
   personalDeductionMonthly: number; // 11,000,000 VNĐ
   personalDeductionYearly: number;  // 132,000,000 VNĐ
@@ -40,6 +49,7 @@ export interface PublicSettingsResponseDto {
   maxVoluntaryPensionYearly: number;// 12,000,000 VNĐ
   taxBrackets: TaxBracketDto[];
   progressiveTaxBrackets?: DynamicTaxBracket[];
+  settlementDeadlineConfig?: SettlementDeadlineConfigDto;
 }
 
 export interface SystemSettingDbEntity {

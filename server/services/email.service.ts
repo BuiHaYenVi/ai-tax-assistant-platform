@@ -188,6 +188,85 @@ export class EmailService {
 
     return { success: true, sentViaSmtp: false, error: 'Chưa cấu hình SMTP máy chủ' };
   }
+
+  public async sendDeadlineReminderEmail(params: {
+    toEmail: string;
+    fullName: string;
+    taxYear: number;
+    milestone: 'T-7' | 'T-1' | 'OVERDUE';
+    deadlineDisplay: string;
+    taxPayable: number;
+    estimatedLateFee: number;
+    daysRemaining: number;
+  }): Promise<SendEmailOtpResult> {
+    const transporter = this.getTransporter();
+    const formattedPayable = new Intl.NumberFormat('vi-VN').format(Math.round(params.taxPayable));
+    const formattedLateFee = new Intl.NumberFormat('vi-VN').format(Math.round(params.estimatedLateFee));
+
+    let subjectPrefix = '[ThuTra TNCN] Nhắc hạn quyết toán thuế TNCN';
+    let headline = `Sắp đến hạn nộp hồ sơ quyết toán thuế năm ${params.taxYear}`;
+    let statusColor = '#d97706';
+    let urgencyText = `Còn ${Math.max(1, params.daysRemaining)} ngày đến hạn chót (${params.deadlineDisplay}).`;
+
+    if (params.milestone === 'T-1') {
+      subjectPrefix = `[ThuTra TNCN] KHẨN: Còn 1 ngày đến hạn quyết toán năm ${params.taxYear}`;
+      headline = `Ngày mai là hạn chót nộp quyết toán thuế TNCN năm ${params.taxYear}`;
+      statusColor = '#e11d48';
+      urgencyText = `Hạn chót là 23:59 ngày ${params.deadlineDisplay}. Vui lòng hoàn tất tờ khai và nộp thuế đúng hạn.`;
+    } else if (params.milestone === 'OVERDUE') {
+      subjectPrefix = `[ThuTra TNCN] CẢNH BÁO QUÁ HẠN quyết toán thuế năm ${params.taxYear}`;
+      headline = `Hồ sơ quyết toán thuế năm ${params.taxYear} đã quá hạn`;
+      statusColor = '#be123c';
+      urgencyText = `Đã quá hạn so với mốc ${params.deadlineDisplay}. Tiền chậm nộp ước tính hiện tại: ${formattedLateFee} VNĐ.`;
+    }
+
+    if (!transporter) {
+      console.warn(`[EmailService]: Bỏ qua gửi email nhắc hạn (${params.milestone}) tới ${params.toEmail} do chưa cấu hình SMTP.`);
+      return { success: false, sentViaSmtp: false, error: 'Chưa cấu hình SMTP máy chủ' };
+    }
+
+    try {
+      const htmlContent = `
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 560px; margin: 0 auto; background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden;">
+          <div style="background-color: #046a4e; padding: 24px; text-align: center;">
+            <h1 style="color: #ffffff; margin: 0; font-size: 22px; font-weight: 700;">ThuTra TNCN</h1>
+            <p style="color: #a7f3d0; margin: 4px 0 0; font-size: 13px;">Hệ Thống Nhắc Hạn Quyết Toán Thuế TNCN Tự Động</p>
+          </div>
+          <div style="padding: 28px 24px;">
+            <div style="display: inline-block; padding: 4px 10px; border-radius: 999px; background-color: ${statusColor}; color: #ffffff; font-size: 11px; font-weight: 700; margin-bottom: 12px;">
+              MỐC ${params.milestone}
+            </div>
+            <h2 style="color: #0f172a; font-size: 18px; margin: 0 0 10px; font-weight: 700;">${headline}</h2>
+            <p style="color: #475569; font-size: 14px; line-height: 1.6; margin: 0 0 16px;">
+              Kính gửi <strong>${params.fullName}</strong>, ${urgencyText}
+            </p>
+            <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; margin-bottom: 16px;">
+              <p style="margin: 0 0 8px; font-size: 13px; color: #334155;"><strong>Kỳ tính thuế:</strong> Năm ${params.taxYear}</p>
+              <p style="margin: 0 0 8px; font-size: 13px; color: #334155;"><strong>Hạn nộp:</strong> 23:59 ngày ${params.deadlineDisplay}</p>
+              <p style="margin: 0; font-size: 13px; color: #0f172a;"><strong>Số thuế dự kiến phải nộp thêm:</strong> ${formattedPayable} VNĐ</p>
+              ${params.milestone === 'OVERDUE' ? `<p style="margin: 8px 0 0; font-size: 13px; color: #be123c;"><strong>Ước tính tiền chậm nộp (0.03%/ngày):</strong> ${formattedLateFee} VNĐ</p>` : ''}
+            </div>
+            <p style="color: #64748b; font-size: 12px; line-height: 1.5; margin: 0;">
+              Vui lòng đăng nhập hệ thống ThuTra TNCN để rà soát 15 quy tắc thẩm tra và kết xuất tờ khai 02/QTT-TNCN.
+            </p>
+          </div>
+        </div>
+      `;
+
+      const info = await transporter.sendMail({
+        from: env.SMTP.from,
+        to: params.toEmail,
+        subject: subjectPrefix,
+        html: htmlContent,
+      });
+
+      return { success: true, sentViaSmtp: true, messageId: info.messageId };
+    } catch (err: unknown) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      console.warn(`[EmailService]: Lỗi gửi email nhắc hạn tới ${params.toEmail}: ${errMsg}`);
+      return { success: false, sentViaSmtp: false, error: errMsg };
+    }
+  }
 }
 
 export const emailService = new EmailService();

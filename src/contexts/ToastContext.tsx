@@ -1,10 +1,7 @@
-// ==============================================================================
-// Hệ thống Thông báo & Nhật ký Hoạt động Toàn cục (Toast & Notification Center)
-// Hệ thống: ThuTra TNCN - UX Feedback & Activity Log Layer
-// ==============================================================================
-
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import { CheckCircle2, AlertCircle, AlertTriangle, Info, X } from 'lucide-react';
+import { useAuth } from './AuthContext';
+import { notificationApi, type ServerNotificationDto } from '../services/notification.api';
 
 export type ToastType = 'success' | 'error' | 'warning' | 'info';
 
@@ -24,6 +21,10 @@ export interface SystemNotification {
   timestamp: string;
   createdAt: number;
   read: boolean;
+  isServerPersisted?: boolean;
+  severity?: string;
+  sourceType?: string;
+  metadata?: Record<string, unknown>;
 }
 
 export interface ToastContextType {
@@ -36,19 +37,17 @@ export interface ToastContextType {
   showToast: (message: string, type?: ToastType, description?: string) => void;
   removeToast: (id: string) => void;
   clearAllToasts: () => void;
-  // Quản lý Nhật ký Thông báo (Notification Center)
   notifications: SystemNotification[];
   unreadCount: number;
+  isRealtimeConnected: boolean;
   markAllAsRead: () => void;
   markAsRead: (id: string) => void;
   clearNotifications: () => void;
 }
 
 const NOTIFICATIONS_STORAGE_KEY = 'thutra_notifications_history';
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/**
- * Định dạng thời gian thân thiện (Vừa xong, x phút trước hoặc HH:mm DD/MM)
- */
 export function formatNotificationTime(date: Date = new Date()): string {
   const now = new Date();
   const diffMs = now.getTime() - date.getTime();
@@ -67,78 +66,59 @@ export function formatNotificationTime(date: Date = new Date()): string {
   return `${hours}:${minutes} ${day}/${month}`;
 }
 
-const INITIAL_MOCK_NOTIFICATIONS: SystemNotification[] = [
-  {
-    id: 'init-1',
-    title: 'Hồ sơ quyết toán kỳ 2025 đã sẵn sàng',
-    message: 'Hệ thống đã chuẩn bị sẵn tờ khai mẫu 02/QTT-TNCN cho kỳ tính thuế hiện hành.',
-    type: 'info',
-    timestamp: 'Hôm nay',
-    createdAt: Date.now() - 3600000,
-    read: true,
-  },
-  {
-    id: 'init-2',
-    title: 'Đồng bộ Rule Engine thành công',
-    message: '15/15 quy tắc kiểm tra logic thuế theo TT 111/2013 và NQ 954/2020 đã được nạp.',
-    type: 'success',
-    timestamp: 'Hôm nay',
-    createdAt: Date.now() - 7200000,
-    read: true,
-  },
-];
+const mapSeverityToToastType = (severity: string): ToastType => {
+  const upper = String(severity || '').toUpperCase();
+  if (upper === 'OVERDUE') return 'error';
+  if (upper === 'URGENT' || upper === 'UPCOMING') return 'warning';
+  if (upper === 'SUBMITTED') return 'success';
+  return 'info';
+};
+
+const mapServerNotification = (item: ServerNotificationDto): SystemNotification => {
+  const createdDate = new Date(item.createdAt);
+  const createdAtMs = Number.isFinite(createdDate.getTime()) ? createdDate.getTime() : Date.now();
+  return {
+    id: item.id,
+    title: item.title,
+    message: item.message,
+    type: mapSeverityToToastType(item.severity),
+    timestamp: formatNotificationTime(createdDate),
+    createdAt: createdAtMs,
+    read: Boolean(item.isRead),
+    isServerPersisted: true,
+    severity: item.severity,
+    sourceType: item.type,
+    metadata: item.metadata,
+  };
+};
 
 const ToastContext = createContext<ToastContextType | undefined>(undefined);
 
 export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { isAuthenticated } = useAuth();
   const [toasts, setToasts] = useState<ToastItem[]>([]);
-  
-  // Khởi tạo danh sách thông báo từ localStorage
+  const [isRealtimeConnected, setIsRealtimeConnected] = useState<boolean>(false);
+
   const [notifications, setNotifications] = useState<SystemNotification[]>(() => {
     try {
       const saved = localStorage.getItem(NOTIFICATIONS_STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
+        if (Array.isArray(parsed)) {
+          return parsed.filter((item) => item && item.id !== 'init-1' && item.id !== 'init-2');
         }
       }
-    } catch (e) {
-      console.warn('Không thể đọc lịch sử thông báo từ localStorage:', e);
+    } catch {
     }
-    return INITIAL_MOCK_NOTIFICATIONS;
+    return [];
   });
 
-  // Tự động lưu thông báo vào localStorage khi thay đổi
   useEffect(() => {
     try {
       localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, JSON.stringify(notifications));
-    } catch (e) {
-      console.warn('Không thể lưu thông báo vào localStorage:', e);
+    } catch {
     }
   }, [notifications]);
-
-  // Tính số lượng thông báo chưa đọc
-  const unreadCount = useMemo(() => {
-    return notifications.filter((n) => !n.read).length;
-  }, [notifications]);
-
-  const markAllAsRead = useCallback(() => {
-    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-  }, []);
-
-  const markAsRead = useCallback((id: string) => {
-    setNotifications((prev) =>
-      prev.map((n) => (n.id === id ? { ...n, read: true } : n))
-    );
-  }, []);
-
-  const clearNotifications = useCallback(() => {
-    setNotifications([]);
-    try {
-      localStorage.removeItem(NOTIFICATIONS_STORAGE_KEY);
-    } catch {}
-  }, []);
 
   const removeToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -148,74 +128,195 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setToasts([]);
   }, []);
 
-  // Hàm thêm Toast và TỰ ĐỘNG GHI NHẬN VÀO NHẬT KÝ THÔNG BÁO
-  const addToast = useCallback((type: ToastType, message: string, description?: string, duration = 3800) => {
-    const id = `toast-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-    const newToast: ToastItem = {
-      id,
-      type,
-      message,
-      description,
-      duration,
-    };
+  const pushFloatingToast = useCallback(
+    (type: ToastType, message: string, description?: string, duration = 4500) => {
+      const id = `toast-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+      const newToast: ToastItem = {
+        id,
+        type,
+        message,
+        description,
+        duration,
+      };
+      setToasts((prev) => [...prev.slice(-3), newToast]);
+      if (duration > 0) {
+        setTimeout(() => {
+          removeToast(id);
+        }, duration);
+      }
+    },
+    [removeToast]
+  );
 
-    setToasts((prev) => [...prev.slice(-3), newToast]); // Tối đa 4 toasts nổi trên màn hình
-
-    // Tự động đẩy vào Danh sách Thông báo (Notification Center)
-    const newNotification: SystemNotification = {
-      id: `notif-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-      title: message,
-      message: description || message,
-      type,
-      timestamp: formatNotificationTime(new Date()),
-      createdAt: Date.now(),
-      read: false,
-    };
-
-    setNotifications((prev) => [newNotification, ...prev.slice(0, 49)]); // Giữ tối đa 50 thông báo gần nhất
-
-    if (duration > 0) {
-      setTimeout(() => {
-        removeToast(id);
-      }, duration);
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setIsRealtimeConnected(false);
+      setNotifications((prev) => prev.filter((n) => !n.isServerPersisted));
+      return;
     }
-  }, [removeToast]);
 
-  const toastMethods = useMemo(() => ({
-    success: (message: string, description?: string, duration?: number) => {
-      addToast('success', message, description, duration);
-    },
-    error: (message: string, description?: string, duration?: number) => {
-      addToast('error', message, description, duration);
-    },
-    warning: (message: string, description?: string, duration?: number) => {
-      addToast('warning', message, description, duration);
-    },
-    info: (message: string, description?: string, duration?: number) => {
-      addToast('info', message, description, duration);
-    },
-  }), [addToast]);
+    let isCancelled = false;
 
-  const showToast = useCallback((message: string, type: ToastType = 'success', description?: string) => {
-    addToast(type, message, description);
-  }, [addToast]);
+    const loadPersistedNotifications = async () => {
+      try {
+        const res = await notificationApi.listNotifications();
+        if (isCancelled) return;
+        const mappedServer = res.items.map(mapServerNotification);
+        setNotifications((prev) => {
+          const serverIds = new Set(mappedServer.map((item) => item.id));
+          const localOnly = prev.filter((item) => !item.isServerPersisted && !serverIds.has(item.id));
+          return [...mappedServer, ...localOnly]
+            .sort((a, b) => b.createdAt - a.createdAt)
+            .slice(0, 50);
+        });
+      } catch {
+      }
+    };
+
+    void loadPersistedNotifications();
+
+    const eventSource = notificationApi.createNotificationStream();
+    if (!eventSource) {
+      return;
+    }
+
+    const handleConnected = () => {
+      if (!isCancelled) {
+        setIsRealtimeConnected(true);
+      }
+    };
+
+    const handleDeadlineAlert = (event: MessageEvent) => {
+      if (isCancelled) return;
+      try {
+        const payload = JSON.parse(event.data || '{}') as { notification?: ServerNotificationDto };
+        if (!payload.notification) return;
+        const incoming = mapServerNotification(payload.notification);
+
+        setNotifications((prev) => {
+          if (prev.some((item) => item.id === incoming.id)) {
+            return prev;
+          }
+          return [incoming, ...prev].slice(0, 50);
+        });
+
+        pushFloatingToast(incoming.type, incoming.title, incoming.message, 6000);
+      } catch {
+      }
+    };
+
+    const handleError = () => {
+      if (!isCancelled) {
+        setIsRealtimeConnected(false);
+      }
+    };
+
+    eventSource.addEventListener('connected', handleConnected);
+    eventSource.addEventListener('deadline_alert', handleDeadlineAlert as EventListener);
+    eventSource.onerror = handleError;
+
+    return () => {
+      isCancelled = true;
+      setIsRealtimeConnected(false);
+      eventSource.removeEventListener('connected', handleConnected);
+      eventSource.removeEventListener('deadline_alert', handleDeadlineAlert as EventListener);
+      eventSource.close();
+    };
+  }, [isAuthenticated, pushFloatingToast]);
+
+  const unreadCount = useMemo(() => {
+    return notifications.filter((n) => !n.read).length;
+  }, [notifications]);
+
+  const markAllAsRead = useCallback(() => {
+    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+    if (isAuthenticated) {
+      void notificationApi.markAllAsRead().catch(() => {});
+    }
+  }, [isAuthenticated]);
+
+  const markAsRead = useCallback(
+    (id: string) => {
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === id ? { ...n, read: true } : n))
+      );
+      if (isAuthenticated && UUID_REGEX.test(id)) {
+        void notificationApi.markAsRead(id).catch(() => {});
+      }
+    },
+    [isAuthenticated]
+  );
+
+  const clearNotifications = useCallback(() => {
+    setNotifications((prev) => prev.filter((n) => n.isServerPersisted));
+    try {
+      localStorage.removeItem(NOTIFICATIONS_STORAGE_KEY);
+    } catch {
+    }
+  }, []);
+
+  const addToast = useCallback(
+    (type: ToastType, message: string, description?: string, duration = 3800) => {
+      pushFloatingToast(type, message, description, duration);
+
+      const newNotification: SystemNotification = {
+        id: `notif-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+        title: message,
+        message: description || message,
+        type,
+        timestamp: formatNotificationTime(new Date()),
+        createdAt: Date.now(),
+        read: false,
+      };
+
+      setNotifications((prev) => [newNotification, ...prev].slice(0, 50));
+    },
+    [pushFloatingToast]
+  );
+
+  const toastMethods = useMemo(
+    () => ({
+      success: (message: string, description?: string, duration?: number) => {
+        addToast('success', message, description, duration);
+      },
+      error: (message: string, description?: string, duration?: number) => {
+        addToast('error', message, description, duration);
+      },
+      warning: (message: string, description?: string, duration?: number) => {
+        addToast('warning', message, description, duration);
+      },
+      info: (message: string, description?: string, duration?: number) => {
+        addToast('info', message, description, duration);
+      },
+    }),
+    [addToast]
+  );
+
+  const showToast = useCallback(
+    (message: string, type: ToastType = 'success', description?: string) => {
+      addToast(type, message, description);
+    },
+    [addToast]
+  );
 
   return (
-    <ToastContext.Provider value={{
-      toast: toastMethods,
-      showToast,
-      removeToast,
-      clearAllToasts,
-      notifications,
-      unreadCount,
-      markAllAsRead,
-      markAsRead,
-      clearNotifications,
-    }}>
+    <ToastContext.Provider
+      value={{
+        toast: toastMethods,
+        showToast,
+        removeToast,
+        clearAllToasts,
+        notifications,
+        unreadCount,
+        isRealtimeConnected,
+        markAllAsRead,
+        markAsRead,
+        clearNotifications,
+      }}
+    >
       {children}
 
-      {/* Global Toast Floating Container (Góc trên bên phải) */}
-      <div 
+      <div
         aria-live="polite"
         className="fixed top-5 right-5 z-[9999] flex flex-col gap-2.5 max-w-md w-full pointer-events-none select-none px-4 sm:px-0"
       >
@@ -249,7 +350,6 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                   : '#2563eb',
             }}
           >
-            {/* Icon */}
             <div className="shrink-0 mt-0.5">
               {item.type === 'success' && (
                 <div className="w-7 h-7 rounded-xl bg-emerald-50 text-[#046a4e] border border-emerald-200 flex items-center justify-center">
@@ -273,7 +373,6 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               )}
             </div>
 
-            {/* Content */}
             <div className="flex-1 min-w-0 pr-2">
               <h5 className="text-xs sm:text-[13px] font-bold text-slate-800 leading-snug">
                 {item.message}
@@ -285,7 +384,6 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               )}
             </div>
 
-            {/* Close Button */}
             <button
               type="button"
               onClick={() => removeToast(item.id)}
@@ -309,5 +407,4 @@ export const useToast = (): ToastContextType => {
   return context;
 };
 
-// Alias thuận tiện cho các component quản lý Notification Center
 export const useNotifications = useToast;

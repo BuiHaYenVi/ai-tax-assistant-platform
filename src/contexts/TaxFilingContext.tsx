@@ -27,6 +27,8 @@ import type {
 
 export interface TaxFilingContextType {
   activeProfile: TaxProfileDto | null;
+  selectedTaxYear: number | null;
+  selectedProfileId: string | null;
   profilesList: TaxProfileDto[];
   incomeSources: IncomeSourceDto[];
   dependents: DependentDto[];
@@ -35,9 +37,9 @@ export interface TaxFilingContextType {
   isFilingLoading: boolean;
   filingError: string | null;
 
-  // Hành động với Hồ sơ
   loadUserProfiles: () => Promise<TaxProfileDto[]>;
   selectActiveProfile: (profileId: string) => Promise<void>;
+  setSelectedTaxYear: (taxYear: number, preferredProfileId?: string) => Promise<void>;
   createNewProfile: (
     payloadOrYear: CreateProfileDto | number,
     taxOfficeCode?: string,
@@ -65,6 +67,48 @@ export interface TaxFilingContextType {
 
 const TaxFilingContext = createContext<TaxFilingContextType | undefined>(undefined);
 
+const SESSION_SELECTED_TAX_YEAR_KEY = 'thutra_selected_tax_year';
+const SESSION_SELECTED_PROFILE_ID_KEY = 'thutra_selected_profile_id';
+
+const readSessionProfileId = (): string | null => {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return null;
+    const raw = window.sessionStorage.getItem(SESSION_SELECTED_PROFILE_ID_KEY);
+    return raw && raw.trim() ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+};
+
+const readSessionTaxYear = (): number | null => {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return null;
+    const raw = window.sessionStorage.getItem(SESSION_SELECTED_TAX_YEAR_KEY);
+    if (!raw) return null;
+    const parsed = Number(raw);
+    return Number.isInteger(parsed) && parsed >= 2000 && parsed <= 2100 ? parsed : null;
+  } catch {
+    return null;
+  }
+};
+
+const writeSessionSelection = (profileId: string | null, taxYear: number | null): void => {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return;
+    if (profileId) {
+      window.sessionStorage.setItem(SESSION_SELECTED_PROFILE_ID_KEY, profileId);
+    } else {
+      window.sessionStorage.removeItem(SESSION_SELECTED_PROFILE_ID_KEY);
+    }
+    if (taxYear !== null && Number.isInteger(taxYear)) {
+      window.sessionStorage.setItem(SESSION_SELECTED_TAX_YEAR_KEY, String(taxYear));
+    } else {
+      window.sessionStorage.removeItem(SESSION_SELECTED_TAX_YEAR_KEY);
+    }
+  } catch {
+  }
+};
+
 export interface TaxFilingProviderProps {
   children: React.ReactNode;
 }
@@ -78,6 +122,23 @@ export const TaxFilingProvider: React.FC<TaxFilingProviderProps> = ({ children }
     activeProfileRef.current = activeProfile;
   }, [activeProfile]);
 
+  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(() => readSessionProfileId());
+  const selectedProfileIdRef = useRef<string | null>(selectedProfileId);
+
+  const [selectedTaxYear, setSelectedTaxYearState] = useState<number | null>(() => readSessionTaxYear());
+  const selectedTaxYearRef = useRef<number | null>(selectedTaxYear);
+
+  const persistSelection = useCallback((profileId: string | null, taxYear: number | null) => {
+    selectedProfileIdRef.current = profileId;
+    selectedTaxYearRef.current = taxYear;
+    setSelectedProfileId(profileId);
+    setSelectedTaxYearState(taxYear);
+    writeSessionSelection(profileId, taxYear);
+    if (profileId) {
+      storageUtil.setActiveProfileId(profileId);
+    }
+  }, []);
+
   const [profilesList, setProfilesList] = useState<TaxProfileDto[]>([]);
   const [incomeSources, setIncomeSources] = useState<IncomeSourceDto[]>([]);
   const [dependents, setDependents] = useState<DependentDto[]>([]);
@@ -85,6 +146,64 @@ export const TaxFilingProvider: React.FC<TaxFilingProviderProps> = ({ children }
   const [latestAuditResult, setLatestAuditResult] = useState<AuditRunResultDto | null>(null);
   const [isFilingLoading, setIsFilingLoading] = useState<boolean>(false);
   const [filingError, setFilingError] = useState<string | null>(null);
+
+  const hydrateAuditResult = useCallback(async (rawRun: any): Promise<AuditRunResultDto | null> => {
+    if (!rawRun) return null;
+    const runId = rawRun.auditRunId || rawRun.id;
+    let findings = Array.isArray(rawRun.findings) ? rawRun.findings : [];
+    let calc = rawRun.calculation || rawRun.calculation_breakdown || null;
+
+    if (typeof calc === 'string') {
+      try {
+        calc = JSON.parse(calc);
+      } catch {
+        calc = null;
+      }
+    }
+
+    if (findings.length === 0 && runId) {
+      try {
+        const reportRes = await auditApi.getAuditReport(runId);
+        if (reportRes.success && reportRes.data) {
+          findings = reportRes.data.findings || [];
+          const runMeta = reportRes.data.auditRun as any;
+          if (!calc && runMeta?.calculation_breakdown) {
+            calc =
+              typeof runMeta.calculation_breakdown === 'string'
+                ? JSON.parse(runMeta.calculation_breakdown)
+                : runMeta.calculation_breakdown;
+          }
+        }
+      } catch {
+        // giữ nguyên danh sách rỗng nếu không lấy được báo cáo
+      }
+    }
+
+    const normalizedFindings = findings.map((f: any) => ({
+      ruleCode: f.ruleCode || f.rule_code,
+      ruleName: f.ruleName || f.rule_name,
+      severity: String(f.severity || 'INFO').toUpperCase(),
+      status: String(f.status || 'PASSED').toUpperCase(),
+      message: f.message || '',
+      details: f.details || {},
+      suggestedFix: f.suggestedFix ?? f.suggested_fix,
+    }));
+
+    return {
+      ...rawRun,
+      auditRunId: runId,
+      profileId: rawRun.profileId || rawRun.profile_id || '',
+      taxYear: Number(rawRun.taxYear || rawRun.tax_year || activeProfileRef.current?.taxYear || new Date().getFullYear()),
+      status: String(rawRun.status || 'PASSED').toUpperCase() as any,
+      totalRulesScanned: Number(rawRun.totalRulesScanned || rawRun.total_rules_scanned || 15),
+      rulesPassedCount: Number(rawRun.rulesPassedCount ?? rawRun.rules_passed_count ?? normalizedFindings.filter((f: any) => f.status === 'PASSED').length),
+      rulesWarningCount: Number(rawRun.rulesWarningCount ?? rawRun.rules_warning_count ?? normalizedFindings.filter((f: any) => f.status === 'WARNING').length),
+      rulesFailedCount: Number(rawRun.rulesFailedCount ?? rawRun.rules_failed_count ?? normalizedFindings.filter((f: any) => f.status === 'FAILED').length),
+      calculation: calc || rawRun.calculation,
+      findings: normalizedFindings,
+      createdAt: rawRun.createdAt || rawRun.created_at || new Date().toISOString(),
+    };
+  }, []);
 
   /**
    * Tải toàn bộ dữ liệu phụ thuộc của một kỳ quyết toán thuế
@@ -102,16 +221,16 @@ export const TaxFilingProvider: React.FC<TaxFilingProviderProps> = ({ children }
       setDependents(depsRes.data || []);
       setDocuments(docsRes.data?.documents || []);
       if (auditHistoryRes?.data && auditHistoryRes.data.length > 0) {
-        setLatestAuditResult(auditHistoryRes.data[0]);
+        const hydrated = await hydrateAuditResult(auditHistoryRes.data[0]);
+        setLatestAuditResult(hydrated);
+      } else {
+        setLatestAuditResult(null);
       }
     } catch (err: unknown) {
       console.warn('[TaxFilingContext] Không thể tải đầy đủ dữ liệu phụ:', err);
     }
-  }, []);
+  }, [hydrateAuditResult]);
 
-  /**
-   * Chọn kỳ quyết toán thuế làm hồ sơ hiện hành
-   */
   const selectActiveProfile = useCallback(async (profileId: string) => {
     if (!profileId) return;
     setIsFilingLoading(true);
@@ -119,9 +238,16 @@ export const TaxFilingProvider: React.FC<TaxFilingProviderProps> = ({ children }
     try {
       const res = await profileApi.getProfileById(profileId);
       if (res.success && res.data) {
+        const resolvedYear = Number(res.data.taxYear);
+        activeProfileRef.current = res.data;
         setActiveProfile(res.data);
-        storageUtil.setActiveProfileId(profileId);
-        await loadProfileSubData(profileId);
+        setProfilesList((prev) =>
+          prev.some((p) => p.id === res.data.id)
+            ? prev.map((p) => (p.id === res.data.id ? res.data : p))
+            : [res.data, ...prev]
+        );
+        persistSelection(res.data.id, resolvedYear);
+        await loadProfileSubData(res.data.id);
       }
     } catch (err: unknown) {
       const clientErr = ApiClientError.fromError(err);
@@ -130,11 +256,8 @@ export const TaxFilingProvider: React.FC<TaxFilingProviderProps> = ({ children }
     } finally {
       setIsFilingLoading(false);
     }
-  }, [loadProfileSubData]);
+  }, [loadProfileSubData, persistSelection]);
 
-  /**
-   * Lấy danh sách toàn bộ các kỳ quyết toán thuế của người dùng
-   */
   const loadUserProfiles = useCallback(async (): Promise<TaxProfileDto[]> => {
     setIsFilingLoading(true);
     setFilingError(null);
@@ -143,18 +266,33 @@ export const TaxFilingProvider: React.FC<TaxFilingProviderProps> = ({ children }
       const list = res.data || [];
       setProfilesList(list);
 
-      // Nếu đã có kỳ thuế lưu trong storage và tồn tại trong danh sách, chọn kỳ đó
-      const savedProfileId = storageUtil.getActiveProfileId();
-      if (savedProfileId && list.some((p) => p.id === savedProfileId)) {
-        await selectActiveProfile(savedProfileId);
-      } else if (list.length > 0) {
-        // Tự động chọn hồ sơ đầu tiên
-        await selectActiveProfile(list[0].id);
+      const sessionProfileId = selectedProfileIdRef.current || readSessionProfileId();
+      const sessionYear = selectedTaxYearRef.current ?? readSessionTaxYear();
+      const savedLocalProfileId = storageUtil.getActiveProfileId();
+
+      const matchedBySessionId = sessionProfileId
+        ? list.find((p) => p.id === sessionProfileId)
+        : undefined;
+      const matchedBySessionYear =
+        !matchedBySessionId && sessionYear !== null
+          ? list.find((p) => Number(p.taxYear) === Number(sessionYear))
+          : undefined;
+      const matchedByLocalId =
+        !matchedBySessionId && !matchedBySessionYear && savedLocalProfileId
+          ? list.find((p) => p.id === savedLocalProfileId)
+          : undefined;
+
+      const targetProfile =
+        matchedBySessionId || matchedBySessionYear || matchedByLocalId || list[0] || null;
+
+      if (targetProfile) {
+        await selectActiveProfile(targetProfile.id);
       } else {
         setActiveProfile(null);
         setIncomeSources([]);
         setDependents([]);
         setDocuments([]);
+        setLatestAuditResult(null);
       }
 
       return list;
@@ -167,17 +305,15 @@ export const TaxFilingProvider: React.FC<TaxFilingProviderProps> = ({ children }
     }
   }, [selectActiveProfile]);
 
-  /**
-   * Tự động khởi tạo dữ liệu hồ sơ khi đăng nhập thành công
-   */
   useEffect(() => {
     if (isAuthLoading) return;
 
     if (isAuthenticated) {
       loadUserProfiles();
     } else {
-      // Khi đăng xuất, reset toàn bộ state về rỗng
+      activeProfileRef.current = null;
       setActiveProfile(null);
+      persistSelection(null, null);
       setProfilesList([]);
       setIncomeSources([]);
       setDependents([]);
@@ -185,7 +321,7 @@ export const TaxFilingProvider: React.FC<TaxFilingProviderProps> = ({ children }
       setLatestAuditResult(null);
       setFilingError(null);
     }
-  }, [isAuthenticated, isAuthLoading, loadUserProfiles]);
+  }, [isAuthenticated, isAuthLoading, loadUserProfiles, persistSelection]);
 
   /**
    * Khởi tạo kỳ quyết toán mới
@@ -215,11 +351,16 @@ export const TaxFilingProvider: React.FC<TaxFilingProviderProps> = ({ children }
 
         const res = await profileApi.createProfile(normalizedPayload);
         if (res.success && res.data) {
-          setProfilesList((prev) => [res.data, ...prev]);
+          const createdYear = Number(res.data.taxYear);
+          activeProfileRef.current = res.data;
+          setProfilesList((prev) =>
+            prev.some((p) => p.id === res.data.id) ? prev : [res.data, ...prev]
+          );
           setActiveProfile(res.data);
-          storageUtil.setActiveProfileId(res.data.id);
+          persistSelection(res.data.id, createdYear);
           setIncomeSources([]);
           setDependents([]);
+          setLatestAuditResult(null);
           return res.data;
         }
         throw new Error('Không thể khởi tạo hồ sơ quyết toán.');
@@ -231,7 +372,7 @@ export const TaxFilingProvider: React.FC<TaxFilingProviderProps> = ({ children }
         setIsFilingLoading(false);
       }
     },
-    []
+    [persistSelection]
   );
 
   /**
@@ -267,11 +408,14 @@ export const TaxFilingProvider: React.FC<TaxFilingProviderProps> = ({ children }
     try {
       await profileApi.deleteProfile(id);
       setProfilesList((prev) => prev.filter((p) => p.id !== id));
-      if (activeProfile?.id === id) {
+      if (activeProfileRef.current?.id === id) {
         storageUtil.removeActiveProfileId();
+        persistSelection(null, null);
+        activeProfileRef.current = null;
         setActiveProfile(null);
         setIncomeSources([]);
         setDependents([]);
+        setLatestAuditResult(null);
       }
     } catch (err: unknown) {
       const clientErr = ApiClientError.fromError(err);
@@ -302,12 +446,20 @@ export const TaxFilingProvider: React.FC<TaxFilingProviderProps> = ({ children }
       setIncomeSources(incomesRes.data || []);
       setDependents(depsRes.data || []);
       if (auditHistoryRes?.data && auditHistoryRes.data.length > 0) {
-        setLatestAuditResult(auditHistoryRes.data[0]);
+        const hydrated = await hydrateAuditResult(auditHistoryRes.data[0]);
+        if (hydrated) {
+          setLatestAuditResult((prev) => {
+            if (prev?.auditRunId === hydrated.auditRunId && prev.findings?.length > 0 && hydrated.findings.length === 0) {
+              return prev;
+            }
+            return hydrated;
+          });
+        }
       }
     } catch (err: unknown) {
       console.warn('[TaxFilingContext] Lỗi khi làm mới hồ sơ hiện hành:', err);
     }
-  }, [activeProfile]);
+  }, [activeProfile, hydrateAuditResult]);
 
   /**
    * Thêm nguồn thu nhập mới
@@ -482,9 +634,10 @@ export const TaxFilingProvider: React.FC<TaxFilingProviderProps> = ({ children }
     try {
       const res = await auditApi.runAudit(profId);
       if (res.success && res.data) {
-        setLatestAuditResult(res.data);
+        const hydrated = (await hydrateAuditResult(res.data)) || res.data;
+        setLatestAuditResult(hydrated);
         await refreshActiveProfileData();
-        return res.data;
+        return hydrated;
       }
       throw new Error('Lỗi không xác định khi thực thi thẩm tra thuế.');
     } catch (err: unknown) {
@@ -494,14 +647,58 @@ export const TaxFilingProvider: React.FC<TaxFilingProviderProps> = ({ children }
     } finally {
       setIsFilingLoading(false);
     }
-  }, [refreshActiveProfileData]);
+  }, [refreshActiveProfileData, hydrateAuditResult]);
 
   const clearFilingError = useCallback(() => {
     setFilingError(null);
   }, []);
 
+  const setSelectedTaxYear = useCallback(
+    async (taxYear: number, preferredProfileId?: string): Promise<void> => {
+      const targetYear = Number(taxYear);
+      selectedTaxYearRef.current = targetYear;
+      setSelectedTaxYearState(targetYear);
+      writeSessionSelection(preferredProfileId || selectedProfileIdRef.current, targetYear);
+
+      let sourceList = profilesList;
+      let existing =
+        (preferredProfileId
+          ? sourceList.find((p) => p.id === preferredProfileId)
+          : undefined) || sourceList.find((p) => Number(p.taxYear) === targetYear);
+
+      if (!existing) {
+        try {
+          const refreshed = await profileApi.getProfiles();
+          if (refreshed.success && Array.isArray(refreshed.data)) {
+            sourceList = refreshed.data;
+            setProfilesList(sourceList);
+            existing =
+              (preferredProfileId
+                ? sourceList.find((p) => p.id === preferredProfileId)
+                : undefined) || sourceList.find((p) => Number(p.taxYear) === targetYear);
+          }
+        } catch {
+        }
+      }
+
+      if (existing) {
+        await selectActiveProfile(existing.id);
+        return;
+      }
+
+      await createNewProfile(
+        targetYear,
+        activeProfileRef.current?.taxDepartmentCode || '105',
+        activeProfileRef.current?.taxDepartmentName || 'Cục Thuế TP Hồ Chí Minh'
+      );
+    },
+    [profilesList, selectActiveProfile, createNewProfile]
+  );
+
   const value = useMemo<TaxFilingContextType>(() => ({
     activeProfile,
+    selectedTaxYear,
+    selectedProfileId,
     profilesList,
     incomeSources,
     dependents,
@@ -511,6 +708,7 @@ export const TaxFilingProvider: React.FC<TaxFilingProviderProps> = ({ children }
     filingError,
     loadUserProfiles,
     selectActiveProfile,
+    setSelectedTaxYear,
     createNewProfile,
     updateActiveProfile,
     deleteProfile,
@@ -526,6 +724,8 @@ export const TaxFilingProvider: React.FC<TaxFilingProviderProps> = ({ children }
     clearFilingError,
   }), [
     activeProfile,
+    selectedTaxYear,
+    selectedProfileId,
     profilesList,
     incomeSources,
     dependents,
@@ -535,6 +735,7 @@ export const TaxFilingProvider: React.FC<TaxFilingProviderProps> = ({ children }
     filingError,
     loadUserProfiles,
     selectActiveProfile,
+    setSelectedTaxYear,
     createNewProfile,
     updateActiveProfile,
     deleteProfile,

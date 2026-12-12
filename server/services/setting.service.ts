@@ -93,6 +93,39 @@ export class SettingService {
       };
     });
 
+    const holidayShiftSetting = settingsList.find((s) => s.setting_key === 'settlement_deadline_holiday_shift');
+    let holidays: string[] = ['04-30', '05-01'];
+    let yearOverrides: Record<string, string> = {};
+    if (holidayShiftSetting?.json_value) {
+      try {
+        const parsedHolidayJson =
+          typeof holidayShiftSetting.json_value === 'string'
+            ? JSON.parse(holidayShiftSetting.json_value)
+            : holidayShiftSetting.json_value;
+        if (parsedHolidayJson && typeof parsedHolidayJson === 'object') {
+          if (Array.isArray(parsedHolidayJson.holidays)) {
+            holidays = parsedHolidayJson.holidays.filter((h: unknown): h is string => typeof h === 'string');
+          }
+          if (parsedHolidayJson.yearOverrides && typeof parsedHolidayJson.yearOverrides === 'object') {
+            const cleanedOverrides: Record<string, string> = {};
+            for (const [k, v] of Object.entries(parsedHolidayJson.yearOverrides)) {
+              if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) {
+                cleanedOverrides[k] = v;
+              }
+            }
+            yearOverrides = cleanedOverrides;
+          }
+        }
+      } catch {
+      }
+    }
+
+    const deadlineMonth = Math.min(12, Math.max(1, Math.round(settingsMap.get('settlement_deadline_month') ?? 4)));
+    const deadlineDay = Math.min(31, Math.max(1, Math.round(settingsMap.get('settlement_deadline_day') ?? 30)));
+    const shiftOnHoliday =
+      Number(holidayShiftSetting?.numeric_value ?? settingsMap.get('settlement_deadline_holiday_shift') ?? 0) === 1;
+    const latePaymentDailyRate = Number(settingsMap.get('late_payment_daily_rate') ?? 0.03);
+
     return {
       personalDeductionMonthly: settingsMap.get('personal_deduction_monthly') ?? 11000000,
       personalDeductionYearly: settingsMap.get('personal_deduction_yearly') ?? 132000000,
@@ -107,10 +140,22 @@ export class SettingService {
       },
       withholdingFlatRate: settingsMap.get('withholding_flat_rate') ?? 10.0,
       withholdingThreshold: settingsMap.get('withholding_threshold') ?? 2000000,
-      exemptionThreshold: settingsMap.get('exemption_threshold') ?? 50000,
+      exemptionThreshold: Math.round(
+        settingsMap.get('exemption_threshold') ??
+          settingsMap.get('tax_exemption_threshold') ??
+          50000
+      ),
       maxVoluntaryPensionYearly: settingsMap.get('max_voluntary_pension_yearly') ?? 12000000,
       taxBrackets: synchronizedTaxBrackets,
       progressiveTaxBrackets: dynamicTaxBrackets,
+      settlementDeadlineConfig: {
+        month: deadlineMonth,
+        day: deadlineDay,
+        shiftOnHoliday,
+        holidays,
+        yearOverrides,
+        latePaymentDailyRate,
+      },
     };
   }
 
@@ -233,16 +278,15 @@ export class SettingService {
     // Deduplicate theo key để tối ưu số lần truy vấn CSDL
     const uniqueItemsMap = new Map<string, UpdateSettingItemDto>();
     for (const item of itemsToUpdate) {
-      const itemKey = item.key || (item as any).settingKey;
+      const rawKey = item.key || (item as any).settingKey;
+      const itemKey = rawKey === 'tax_exemption_threshold' ? 'exemption_threshold' : rawKey;
       if (itemKey) {
-        uniqueItemsMap.set(itemKey, item);
+        uniqueItemsMap.set(itemKey, { ...item, key: itemKey });
       }
     }
 
     let updatedCount = 0;
-    for (const item of uniqueItemsMap.values()) {
-      const itemKey = item.key || (item as any).settingKey;
-      if (!itemKey) continue;
+    for (const [itemKey, item] of uniqueItemsMap.entries()) {
 
       const rawVal = item.jsonValue ?? (item as any).value ?? (item as any).settingValue;
       const isNum = typeof item.numericValue === 'number' || typeof rawVal === 'number';

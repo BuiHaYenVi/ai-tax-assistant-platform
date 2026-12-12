@@ -14,6 +14,7 @@ import { userRouter } from './user.routes';
 import { settingRouter } from './setting.routes';
 import { adminRouter } from './admin.routes';
 import chatRouter from './chat.routes';
+import { notificationRouter } from './notification.routes';
 import { authRateLimiter, chatRateLimiter } from '../middlewares/rate-limit.middleware';
 import type { ApiResponse } from '../types/api.types';
 
@@ -47,5 +48,6 @@ router.use('/users', userRouter);
 router.use('/settings', settingRouter);
 router.use('/admin', adminRouter);
 router.use('/chat', chatRateLimiter, chatRouter);
+router.use('/notifications', notificationRouter);
 
 export const mainApiRouter = router;

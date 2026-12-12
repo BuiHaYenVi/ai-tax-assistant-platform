@@ -27,7 +27,7 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
   isOpen,
   onClose,
 }) => {
-  const { notifications, unreadCount, markAllAsRead, markAsRead, clearNotifications } = useNotifications();
+  const { notifications, unreadCount, isRealtimeConnected, markAllAsRead, markAsRead, clearNotifications } = useNotifications();
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   // Đóng dropdown khi click bên ngoài
@@ -176,9 +176,15 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({
         )}
       </div>
 
-      {/* 3. Footer Bar */}
       <div className="p-2.5 px-4 bg-slate-50 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
-        <span>Nhật ký thời gian thực</span>
+        <span className="inline-flex items-center gap-1.5">
+          <span
+            className={`w-2 h-2 rounded-full ${
+              isRealtimeConnected ? 'bg-emerald-500 animate-pulse' : 'bg-slate-300'
+            }`}
+          />
+          <span>{isRealtimeConnected ? 'Kết nối SSE thời gian thực' : 'Nhật ký thời gian thực'}</span>
+        </span>
         <button
           type="button"
           onClick={onClose}
