@@ -54,12 +54,25 @@ export class AuditController {
       }
 
       const result = await auditService.runAudit(req.user, profileId, req.dbClient);
+      const normalizedResult = {
+        ...result,
+        status: String(result.status || 'PASSED').toUpperCase(),
+        findings: (result.findings || []).map((f: any) => ({
+          ruleCode: f.ruleCode || f.rule_code,
+          ruleName: f.ruleName || f.rule_name,
+          severity: String(f.severity || 'INFO').toUpperCase(),
+          status: String(f.status || 'PASSED').toUpperCase(),
+          message: f.message || '',
+          details: f.details || {},
+          suggestedFix: f.suggestedFix ?? f.suggested_fix,
+        })),
+      };
 
       const response: ApiResponse = {
         success: true,
         statusCode: 200,
-        message: `Thẩm tra hồ sơ thuế hoàn tất với trạng thái: ${result.status}.`,
-        data: result,
+        message: `Thẩm tra hồ sơ thuế hoàn tất với trạng thái: ${normalizedResult.status}.`,
+        data: normalizedResult,
         timestamp: new Date().toISOString(),
       };
 
@@ -91,12 +104,28 @@ export class AuditController {
       }
 
       const runs = await auditService.getAuditHistory(req.user, profileId, req.dbClient);
+      const normalizedRuns = (runs || []).map((run: any) => ({
+        ...run,
+        auditRunId: run.auditRunId || run.id,
+        status: String(run.status || 'PASSED').toUpperCase(),
+        findings: Array.isArray(run.findings)
+          ? run.findings.map((f: any) => ({
+              ruleCode: f.ruleCode || f.rule_code,
+              ruleName: f.ruleName || f.rule_name,
+              severity: String(f.severity || 'INFO').toUpperCase(),
+              status: String(f.status || 'PASSED').toUpperCase(),
+              message: f.message || '',
+              details: f.details || {},
+              suggestedFix: f.suggestedFix ?? f.suggested_fix,
+            }))
+          : [],
+      }));
 
       const response: ApiResponse = {
         success: true,
         statusCode: 200,
         message: 'Lấy lịch sử các phiên thẩm tra thành công.',
-        data: runs,
+        data: normalizedRuns,
         timestamp: new Date().toISOString(),
       };
 

@@ -7,6 +7,19 @@ import { BaseRule } from '../rule.interface';
 import { AuditContext, RuleExecutionResult, AuditSeverity, AuditStatus } from '../../../types/audit.types';
 import { DocumentType } from '../../../types/document.types';
 
+function safeParseOcrPayload(raw: unknown): Record<string, any> {
+  if (!raw) return {};
+  if (typeof raw === 'object') return raw as Record<string, any>;
+  if (typeof raw === 'string') {
+    try {
+      return JSON.parse(raw) || {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
 /**
  * R01: Phát hiện trùng lặp chứng từ (cùng số ký hiệu / mã chứng từ giữa các nguồn thu)
  */
@@ -21,16 +34,14 @@ export class RuleR01DuplicateDocument implements BaseRule {
     const duplicates: string[] = [];
 
     for (const doc of context.documents) {
-      const payload = typeof doc.ocr_extracted_payload === 'string'
-        ? JSON.parse(doc.ocr_extracted_payload)
-        : doc.ocr_extracted_payload || {};
+      const payload = safeParseOcrPayload(doc.ocr_extracted_payload);
 
-      const num = payload.document_number?.trim();
+      const num = payload.document_number?.trim().toUpperCase();
       if (num) {
         const count = (docNumbers.get(num) || 0) + 1;
         docNumbers.set(num, count);
         if (count === 2) {
-          duplicates.push(num);
+          duplicates.push(payload.document_number.trim());
         }
       }
     }
@@ -75,6 +86,14 @@ export class RuleR02TaxCodeConsistency implements BaseRule {
   public async execute(context: AuditContext): Promise<RuleExecutionResult> {
     const invalidMsts: Array<{ source: string; mst: string }> = [];
 
+    // Kiểm tra MST cá nhân của người nộp thuế (nếu đã khai báo)
+    if (context.profile.userMst && !this.isValidMst(context.profile.userMst)) {
+      invalidMsts.push({
+        source: context.profile.fullName || 'Người nộp thuế',
+        mst: context.profile.userMst,
+      });
+    }
+
     // Kiểm tra MST các nguồn thu
     for (const inc of context.incomeSources) {
       if (!this.isValidMst(inc.payerMst)) {
@@ -84,9 +103,7 @@ export class RuleR02TaxCodeConsistency implements BaseRule {
 
     // Kiểm tra MST trong chứng từ
     for (const doc of context.documents) {
-      const payload = typeof doc.ocr_extracted_payload === 'string'
-        ? JSON.parse(doc.ocr_extracted_payload)
-        : doc.ocr_extracted_payload || {};
+      const payload = safeParseOcrPayload(doc.ocr_extracted_payload);
 
       if (payload.tax_code_issuer && !this.isValidMst(payload.tax_code_issuer)) {
         invalidMsts.push({ source: doc.file_name, mst: payload.tax_code_issuer });

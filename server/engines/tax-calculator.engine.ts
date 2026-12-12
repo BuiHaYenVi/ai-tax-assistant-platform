@@ -42,6 +42,9 @@ export interface DynamicTaxConfig {
   baseSalary?: number;
   maxInsuranceBaseMultiplier?: number;
   totalInsuranceRate?: number;
+  socialInsuranceRate?: number;
+  healthInsuranceRate?: number;
+  unemploymentInsuranceRate?: number;
   withholdingThreshold?: number;
   withholdingFlatRate?: number;
   taxBrackets?: DynamicTaxBracket[];

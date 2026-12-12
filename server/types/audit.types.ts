@@ -79,6 +79,8 @@ export interface AuditContext {
   profile: {
     id: string;
     userId: string;
+    fullName?: string | null;
+    userMst?: string | null;
     taxYear: number;
     periodTitle: string;
     taxDepartmentCode: string;
@@ -116,6 +118,10 @@ export interface AuditContext {
   }>;
   calculation: TaxCalculationBreakdown;
   systemConfig?: {
+    personalMonthly?: number;
+    dependentMonthly?: number;
+    maxPensionYearly?: number;
+    exemptionThreshold?: number;
     withholdingThreshold?: number;
     withholdingFlatRate?: number;
     baseSalary?: number;

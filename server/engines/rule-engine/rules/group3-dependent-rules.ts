@@ -17,7 +17,9 @@ export class RuleR09DuplicateDependents implements BaseRule {
 
   public async execute(context: AuditContext): Promise<RuleExecutionResult> {
     const cccdMap = new Map<string, number>();
+    const mstMap = new Map<string, number>();
     const duplicateCccds: string[] = [];
+    const duplicateMsts: string[] = [];
 
     for (const dep of context.dependents) {
       const cleanCccd = (dep.cccd || '').trim().replace(/\s/g, '');
@@ -28,16 +30,24 @@ export class RuleR09DuplicateDependents implements BaseRule {
           duplicateCccds.push(cleanCccd);
         }
       }
+      const cleanMst = (dep.mst || '').trim().replace(/[-\s]/g, '');
+      if (cleanMst) {
+        const count = (mstMap.get(cleanMst) || 0) + 1;
+        mstMap.set(cleanMst, count);
+        if (count === 2) {
+          duplicateMsts.push(cleanMst);
+        }
+      }
     }
 
-    if (duplicateCccds.length > 0) {
+    if (duplicateCccds.length > 0 || duplicateMsts.length > 0) {
       return {
         ruleCode: this.code,
         ruleName: this.name,
         severity: this.defaultSeverity,
         status: AuditStatus.FAILED,
-        message: `Phát hiện ${duplicateCccds.length} người phụ thuộc bị trùng lặp số định danh/CCCD trong cùng hồ sơ: [${duplicateCccds.join(', ')}].`,
-        details: { duplicateCccds },
+        message: `Phát hiện ${duplicateCccds.length + duplicateMsts.length} mã định danh/CCCD hoặc MST người phụ thuộc bị trùng lặp trong cùng hồ sơ.`,
+        details: { duplicateCccds, duplicateMsts },
         suggestedFix: 'Theo Điều 9 Thông tư 111/2013/TT-BTC, mỗi người phụ thuộc chỉ được tính giảm trừ một lần vào một người nộp thuế trong cùng năm tính thuế. Vui lòng xóa bớt bản ghi trùng.',
       };
     }
@@ -66,6 +76,7 @@ export class RuleR10DependentIdValidity implements BaseRule {
 
     for (const dep of context.dependents) {
       const cleanCccd = (dep.cccd || '').trim().replace(/\s/g, '');
+      const cleanMst = (dep.mst || '').trim().replace(/[-\s]/g, '');
 
       // Kiểm tra định dạng CCCD chuẩn 12 số (hoặc CMND cũ 9 số)
       if (!/^[0-9]{9}([0-9]{3})?$/.test(cleanCccd)) {
@@ -73,7 +84,12 @@ export class RuleR10DependentIdValidity implements BaseRule {
           name: dep.fullName,
           reason: `Số CCCD/Định danh '${dep.cccd}' không đúng định dạng 12 số hoặc 9 số.`,
         });
-      } else if (!dep.hasMst && !dep.mst) {
+      } else if (cleanMst && !/^[0-9]{10}([0-9]{3})?$/.test(cleanMst)) {
+        invalidDeps.push({
+          name: dep.fullName,
+          reason: `Mã số thuế người phụ thuộc '${dep.mst}' không đúng định dạng chuẩn 10 hoặc 13 số.`,
+        });
+      } else if (!dep.hasMst && !cleanMst) {
         // Chưa đăng ký MST người phụ thuộc
         invalidDeps.push({
           name: dep.fullName,

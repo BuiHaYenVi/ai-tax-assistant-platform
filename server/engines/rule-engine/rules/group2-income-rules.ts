@@ -7,6 +7,19 @@ import { BaseRule } from '../rule.interface';
 import { AuditContext, RuleExecutionResult, AuditSeverity, AuditStatus } from '../../../types/audit.types';
 import { TaxCalculatorEngine } from '../../tax-calculator.engine';
 
+function safeParseOcrPayload(raw: unknown): Record<string, any> {
+  if (!raw) return {};
+  if (typeof raw === 'object') return raw as Record<string, any>;
+  if (typeof raw === 'string') {
+    try {
+      return JSON.parse(raw) || {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
 /**
  * R05: Sai lệch tổng thu nhập giữa chứng từ khấu trừ và dữ liệu nguồn thu khai báo
  */
@@ -23,9 +36,7 @@ export class RuleR05IncomeDiscrepancy implements BaseRule {
     );
 
     const totalIncomeFromDocs = context.documents.reduce((sum, d) => {
-      const payload = typeof d.ocr_extracted_payload === 'string'
-        ? JSON.parse(d.ocr_extracted_payload)
-        : d.ocr_extracted_payload || {};
+      const payload = safeParseOcrPayload(d.ocr_extracted_payload);
       return sum + Number(payload.gross_income || 0);
     }, 0);
 
@@ -71,9 +82,7 @@ export class RuleR06ExcessiveWithholding implements BaseRule {
     const invalidDocs: Array<{ fileName: string; gross: number; deducted: number }> = [];
 
     for (const doc of context.documents) {
-      const payload = typeof doc.ocr_extracted_payload === 'string'
-        ? JSON.parse(doc.ocr_extracted_payload)
-        : doc.ocr_extracted_payload || {};
+      const payload = safeParseOcrPayload(doc.ocr_extracted_payload);
 
       const gross = Number(payload.gross_income || 0);
       const deducted = Number(payload.tax_deducted || 0);
@@ -202,16 +211,20 @@ export class RuleR08MultipleSourcesUnmatched implements BaseRule {
     const sourcesCount = context.incomeSources.length;
     const docsCount = context.documents.length;
 
-    if (sourcesCount >= 2 && docsCount < sourcesCount) {
+    if (sourcesCount >= 1 && docsCount < sourcesCount) {
       const missingCount = sourcesCount - docsCount;
+      const msg =
+        sourcesCount >= 2
+          ? `Hồ sơ có ${sourcesCount} nguồn thu nhập nhưng mới chỉ tải lên ${docsCount} chứng từ thuế (còn thiếu khoảng ${missingCount} chứng từ).`
+          : 'Hồ sơ có nguồn thu nhập kê khai nhưng chưa tải lên chứng từ khấu trừ thuế tương ứng.';
       return {
         ruleCode: this.code,
         ruleName: this.name,
         severity: this.defaultSeverity,
         status: AuditStatus.WARNING,
-        message: `Hồ sơ có ${sourcesCount} nguồn thu nhập nhưng mới chỉ tải lên ${docsCount} chứng từ thuế (còn thiếu khoảng ${missingCount} chứng từ).`,
+        message: msg,
         details: { sourcesCount, docsCount, missingCount },
-        suggestedFix: 'Vui lòng liên hệ các tổ chức chi trả còn lại để lấy chứng từ khấu trừ thuế điện tử (mẫu 02/QTT) trước khi nộp quyết toán.',
+        suggestedFix: 'Vui lòng liên hệ các tổ chức chi trả để lấy chứng từ khấu trừ thuế điện tử (mẫu 02/QTT) trước khi nộp quyết toán.',
       };
     }
 

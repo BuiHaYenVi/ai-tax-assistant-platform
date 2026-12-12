@@ -86,11 +86,12 @@ export class AuditRepository {
     `;
     const incomeRes = await client.query(incomeQuery, [profileId]);
 
-    // 3. Lấy danh sách Chứng từ thuế đính kèm (tax_documents)
+    // 3. Lấy danh sách Chứng từ thuế đính kèm (tax_documents) thuộc hồ sơ hoặc chưa gắn hồ sơ
     const docsQuery = `
       SELECT *
       FROM tax_documents
-      WHERE (profile_id = $1 OR user_id = $2) AND (user_id = current_app_user_id() OR is_super_admin());
+      WHERE (profile_id = $1 OR (profile_id IS NULL AND user_id = $2))
+        AND (user_id = current_app_user_id() OR is_super_admin());
     `;
     const docsRes = await client.query<TaxDocumentDbEntity>(docsQuery, [profileId, profile.user_id]);
 
@@ -281,35 +282,134 @@ export class AuditRepository {
     ]);
   }
 
+  private normalizeFindingRow(row: any) {
+    const rawDetails =
+      typeof row.details === 'string'
+        ? (() => {
+            try {
+              return JSON.parse(row.details);
+            } catch {
+              return {};
+            }
+          })()
+        : row.details || {};
+    return {
+      ruleCode: row.ruleCode || row.rule_code,
+      ruleName: row.ruleName || row.rule_name,
+      severity: String(row.severity || 'INFO').toUpperCase(),
+      status: String(row.status || 'PASSED').toUpperCase(),
+      message: row.message || '',
+      details: rawDetails,
+      suggestedFix: row.suggestedFix ?? row.suggested_fix ?? undefined,
+      isResolved: row.isResolved ?? row.is_resolved ?? false,
+      createdAt: row.createdAt ?? row.created_at,
+    };
+  }
+
   /**
-   * Lấy lịch sử các phiên thẩm tra của hồ sơ thuế
+   * Lấy lịch sử các phiên thẩm tra của hồ sơ thuế (kèm calculation & findings chuẩn hóa)
    */
   public async getAuditRunsByProfileId(client: PoolClient, profileId: string): Promise<any[]> {
     const query = `
       SELECT 
-        id,
-        profile_id,
-        status,
-        total_rules_scanned,
-        rules_passed_count,
-        rules_warning_count,
-        rules_failed_count,
-        gross_income,
-        total_deductions,
-        taxable_income,
-        tax_liability,
-        tax_deducted,
-        tax_refund,
-        tax_payable,
-        calculation_breakdown,
-        created_at
-      FROM audit_runs
-      WHERE profile_id = $1 AND (user_id = current_app_user_id() OR is_super_admin())
-      ORDER BY created_at DESC;
+        ar.id,
+        ar.profile_id,
+        tp.tax_year,
+        ar.status,
+        ar.total_rules_scanned,
+        ar.rules_passed_count,
+        ar.rules_warning_count,
+        ar.rules_failed_count,
+        ar.gross_income,
+        ar.total_deductions,
+        ar.taxable_income,
+        ar.tax_liability,
+        ar.tax_deducted,
+        ar.tax_refund,
+        ar.tax_payable,
+        ar.calculation_breakdown,
+        ar.created_at
+      FROM audit_runs ar
+      LEFT JOIN tax_profiles tp ON ar.profile_id = tp.id
+      WHERE ar.profile_id = $1 AND (ar.user_id = current_app_user_id() OR is_super_admin())
+      ORDER BY ar.created_at DESC;
     `;
 
     const result = await client.query(query, [profileId]);
-    return result.rows;
+    if (result.rows.length === 0) return [];
+
+    const runIds = result.rows.map((r: any) => r.id);
+    const findingsRes = await client.query(
+      `SELECT 
+         audit_run_id,
+         rule_code AS "ruleCode",
+         rule_name AS "ruleName",
+         severity,
+         status,
+         message,
+         details,
+         suggested_fix AS "suggestedFix",
+         is_resolved AS "isResolved",
+         created_at AS "createdAt"
+       FROM audit_findings
+       WHERE audit_run_id = ANY($1::uuid[])
+       ORDER BY 
+         CASE status WHEN 'FAILED' THEN 1 WHEN 'WARNING' THEN 2 ELSE 3 END,
+         rule_code ASC;`,
+      [runIds]
+    );
+
+    const findingsByRunId = new Map<string, any[]>();
+    for (const fRow of findingsRes.rows) {
+      const normalized = this.normalizeFindingRow(fRow);
+      const list = findingsByRunId.get(fRow.audit_run_id) || [];
+      list.push(normalized);
+      findingsByRunId.set(fRow.audit_run_id, list);
+    }
+
+    return result.rows.map((row: any) => {
+      const breakdown =
+        typeof row.calculation_breakdown === 'string'
+          ? (() => {
+              try {
+                return JSON.parse(row.calculation_breakdown);
+              } catch {
+                return null;
+              }
+            })()
+          : row.calculation_breakdown || null;
+
+      return {
+        ...row,
+        auditRunId: row.id,
+        profileId: row.profile_id,
+        taxYear: row.tax_year ? Number(row.tax_year) : undefined,
+        status: String(row.status || 'PASSED').toUpperCase(),
+        totalRulesScanned: Number(row.total_rules_scanned || 15),
+        rulesPassedCount: Number(row.rules_passed_count || 0),
+        rulesWarningCount: Number(row.rules_warning_count || 0),
+        rulesFailedCount: Number(row.rules_failed_count || 0),
+        calculation: breakdown || {
+          grossIncome: Number(row.gross_income || 0),
+          personalDeduction: 0,
+          dependentDeduction: 0,
+          insuranceDeduction: 0,
+          charityDeduction: 0,
+          voluntaryPensionDeduction: 0,
+          totalDeductions: Number(row.total_deductions || 0),
+          taxableIncome: Number(row.taxable_income || 0),
+          taxLiability: Number(row.tax_liability || 0),
+          taxDeducted: Number(row.tax_deducted || 0),
+          taxRefund: Number(row.tax_refund || 0),
+          taxPayable: Number(row.tax_payable || 0),
+          appliedBracket: 1,
+          isExemptUnder50k: false,
+          bracketDetails: [],
+        },
+        findings: findingsByRunId.get(row.id) || [],
+        createdAt: row.created_at,
+      };
+    });
   }
 
   /**
@@ -351,8 +451,8 @@ export class AuditRepository {
       FROM audit_findings
       WHERE audit_run_id = $1
       ORDER BY 
-        CASE severity 
-          WHEN 'CRITICAL' THEN 1 
+        CASE status 
+          WHEN 'FAILED' THEN 1 
           WHEN 'WARNING' THEN 2 
           ELSE 3 
         END, rule_code ASC;
@@ -360,8 +460,11 @@ export class AuditRepository {
     const findingsResult = await client.query(findingsQuery, [auditRunId]);
 
     return {
-      auditRun,
-      findings: findingsResult.rows,
+      auditRun: {
+        ...auditRun,
+        status: String(auditRun.status || 'PASSED').toUpperCase(),
+      },
+      findings: findingsResult.rows.map((row) => this.normalizeFindingRow(row)),
     };
   }
 }
