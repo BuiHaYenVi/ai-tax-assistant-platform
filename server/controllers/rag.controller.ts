@@ -84,6 +84,9 @@ export class RagController {
 
       const docs = await ragService.getDocuments(req.dbClient);
 
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+
       const response: ApiResponse = {
         success: true,
         statusCode: 200,
@@ -98,30 +101,21 @@ export class RagController {
     }
   }
 
-  /**
-   * Endpoint: POST /api/admin/rag/documents/preview
-   * AI Tiền kiểm văn bản trước khi Admin xác nhận nạp vào kho RAG
-   */
   public async preview(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       if (!req.user) {
         throw new UnauthorizedError('Phiên xác thực không tồn tại.');
       }
-      if (!req.dbClient) {
-        throw new Error('Database Session Client không được khởi tạo.');
-      }
       if (!req.file) {
         throw new ValidationError('Vui lòng chọn tệp văn bản pháp quy để phân tích.');
       }
 
-      const previewResult = await ragService.previewDocument(
-        {
-          fileBuffer: req.file.buffer,
-          mimeType: req.file.mimetype,
-          fileName: Buffer.from(req.file.originalname, 'latin1').toString('utf8'),
-        },
-        req.dbClient
-      );
+      const previewResult = await ragService.previewDocument({
+        fileBuffer: req.file.buffer,
+        mimeType: req.file.mimetype,
+        fileName: Buffer.from(req.file.originalname, 'latin1').toString('utf8'),
+        userContext: req.user,
+      });
 
       const response: ApiResponse = {
         success: true,
@@ -137,17 +131,10 @@ export class RagController {
     }
   }
 
-  /**
-   * Endpoint: POST /api/admin/rag/documents/upload
-   * Nhận tệp tải lên (PDF, DOCX, TXT), bóc tách, chia chunk, sinh vector embeddings và lưu DB
-   */
   public async upload(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       if (!req.user) {
         throw new UnauthorizedError('Phiên xác thực không tồn tại.');
-      }
-      if (!req.dbClient) {
-        throw new Error('Database Session Client không được khởi tạo.');
       }
       if (!req.file) {
         throw new ValidationError('Vui lòng chọn tệp văn bản pháp quy để tải lên.');
@@ -161,6 +148,7 @@ export class RagController {
         title: typeof req.body?.title === 'string' ? req.body.title.trim() : undefined,
         category: typeof req.body?.category === 'string' ? req.body.category.trim() : undefined,
         userId: req.user.id,
+        userContext: req.user,
         effectiveFromYear: parseOptionalYear(req.body?.effectiveFromYear),
         effectiveToYear: parseOptionalYear(req.body?.effectiveToYear),
         isActive: parseBooleanFlag(req.body?.isActive, true),
@@ -170,12 +158,19 @@ export class RagController {
         ),
       };
 
-      const result = await ragService.ingestDocument(options, req.dbClient);
+      const result = await ragService.ingestDocument(options);
+
+      const responseMessage =
+        result.degradedChunksCount > 0
+          ? `Đã ${result.wasUpdated ? 'cập nhật' : 'nạp'} ${result.chunksCount} phân đoạn cho "${result.code}" nhưng có ${result.degradedChunksCount} phân đoạn dùng vector dự phòng (Degraded).`
+          : result.wasUpdated
+            ? `Đã cập nhật đè lên văn bản có sẵn mã "${result.code}" (${result.chunksCount} phân đoạn).`
+            : `Đã nạp và sinh vector thành công cho ${result.chunksCount} phân đoạn văn bản.`;
 
       const response: ApiResponse = {
         success: true,
         statusCode: 201,
-        message: `Đã nạp và sinh vector thành công cho ${result.chunksCount} phân đoạn văn bản.`,
+        message: responseMessage,
         data: result,
         timestamp: new Date().toISOString(),
       };

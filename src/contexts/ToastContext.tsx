@@ -1,7 +1,9 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { CheckCircle2, AlertCircle, AlertTriangle, Info, X } from 'lucide-react';
 import { useAuth } from './AuthContext';
 import { notificationApi, type ServerNotificationDto } from '../services/notification.api';
+import { storageUtil } from '../utils/storage.util';
+import { isJwtExpired } from '../services/apiClient';
 
 export type ToastType = 'success' | 'error' | 'warning' | 'info';
 
@@ -98,6 +100,16 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const { isAuthenticated } = useAuth();
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [isRealtimeConnected, setIsRealtimeConnected] = useState<boolean>(false);
+  const eventSourceRef = useRef<EventSource | null>(null);
+  const unauthorizedNotifiedRef = useRef<boolean>(false);
+
+  const closeRealtimeStream = useCallback(() => {
+    if (eventSourceRef.current) {
+      eventSourceRef.current.close();
+      eventSourceRef.current = null;
+    }
+    setIsRealtimeConnected(false);
+  }, []);
 
   const [notifications, setNotifications] = useState<SystemNotification[]>(() => {
     try {
@@ -149,9 +161,48 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   useEffect(() => {
-    if (!isAuthenticated) {
-      setIsRealtimeConnected(false);
+    const handleUnauthorized = (event: Event) => {
+      closeRealtimeStream();
       setNotifications((prev) => prev.filter((n) => !n.isServerPersisted));
+      if (!unauthorizedNotifiedRef.current) {
+        unauthorizedNotifiedRef.current = true;
+        const customEvent = event as CustomEvent<{ message?: string }>;
+        pushFloatingToast(
+          'warning',
+          'Phiên đăng nhập đã hết hạn',
+          customEvent.detail?.message || 'Vui lòng đăng nhập lại để tiếp tục.',
+          5000
+        );
+      }
+    };
+
+    window.addEventListener('thutra:unauthorized', handleUnauthorized);
+    return () => {
+      window.removeEventListener('thutra:unauthorized', handleUnauthorized);
+    };
+  }, [closeRealtimeStream, pushFloatingToast]);
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      closeRealtimeStream();
+      setNotifications((prev) => prev.filter((n) => !n.isServerPersisted));
+      return;
+    }
+
+    unauthorizedNotifiedRef.current = false;
+
+    const currentToken = storageUtil.getAccessToken();
+    if (!currentToken || isJwtExpired(currentToken)) {
+      closeRealtimeStream();
+      storageUtil.clearAllAuthData();
+      window.dispatchEvent(
+        new CustomEvent('thutra:unauthorized', {
+          detail: {
+            message: 'Phiên làm việc đã hết hạn. Vui lòng đăng nhập lại.',
+            timestamp: new Date().toISOString(),
+          },
+        })
+      );
       return;
     }
 
@@ -179,6 +230,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!eventSource) {
       return;
     }
+    eventSourceRef.current = eventSource;
 
     const handleConnected = () => {
       if (!isCancelled) {
@@ -206,8 +258,20 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
 
     const handleError = () => {
-      if (!isCancelled) {
-        setIsRealtimeConnected(false);
+      if (isCancelled) return;
+      setIsRealtimeConnected(false);
+      const latestToken = storageUtil.getAccessToken();
+      if (!latestToken || isJwtExpired(latestToken)) {
+        closeRealtimeStream();
+        storageUtil.clearAllAuthData();
+        window.dispatchEvent(
+          new CustomEvent('thutra:unauthorized', {
+            detail: {
+              message: 'Phiên làm việc đã hết hạn. Vui lòng đăng nhập lại.',
+              timestamp: new Date().toISOString(),
+            },
+          })
+        );
       }
     };
 
@@ -217,12 +281,15 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     return () => {
       isCancelled = true;
-      setIsRealtimeConnected(false);
       eventSource.removeEventListener('connected', handleConnected);
       eventSource.removeEventListener('deadline_alert', handleDeadlineAlert as EventListener);
       eventSource.close();
+      if (eventSourceRef.current === eventSource) {
+        eventSourceRef.current = null;
+      }
+      setIsRealtimeConnected(false);
     };
-  }, [isAuthenticated, pushFloatingToast]);
+  }, [isAuthenticated, closeRealtimeStream, pushFloatingToast]);
 
   const unreadCount = useMemo(() => {
     return notifications.filter((n) => !n.read).length;

@@ -55,6 +55,15 @@ const DETAIL_KEY_LABELS: Record<string, string> = {
   multiSources: 'Có nhiều nguồn thu',
   hasUnverifiedDocs: 'Có chứng từ chưa đối soát',
   largeRefund: 'Tiền hoàn lớn',
+  personalMonthly: 'Giảm trừ bản thân/tháng (VNĐ)',
+  personalYearly: 'Giảm trừ bản thân/năm (VNĐ)',
+  dependentMonthly: 'Giảm trừ NPT/tháng (VNĐ)',
+  dependentYearly: 'Giảm trừ NPT/năm (VNĐ)',
+  dependentsCount: 'Số người phụ thuộc',
+  monthlyCap: 'Trần đóng BHXH/BHYT tháng (VNĐ)',
+  bhtnCapMonthly: 'Trần đóng BHTN tháng (VNĐ)',
+  bracketsCount: 'Số bậc biểu thuế',
+  yearlyThreshold: 'Ngưỡng thu nhập năm (VNĐ)',
 };
 
 function formatDetailValue(val: unknown): string {
@@ -91,9 +100,7 @@ function getRuleSortOrder(finding: RuleExecutionResult): number {
 
 function getTargetStepForRule(ruleCode: string): 1 | 2 {
   const cleanCode = (ruleCode || '').trim().toUpperCase();
-  // R01, R13 liên quan thông tin định danh / MST / tài khoản nhận hoàn ở Bước 1;
-  // R02-R12 (và các rule nguồn thu, chứng từ, NPT) chuyển về Bước 2.
-  if (cleanCode === 'R01' || cleanCode === 'R13') {
+  if (cleanCode === 'R01' || cleanCode === 'R09' || cleanCode === 'R13') {
     return 1;
   }
   return 2;

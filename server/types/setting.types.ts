@@ -32,21 +32,22 @@ export interface SettlementDeadlineConfigDto {
 }
 
 export interface PublicSettingsResponseDto {
-  personalDeductionMonthly: number; // 11,000,000 VNĐ
-  personalDeductionYearly: number;  // 132,000,000 VNĐ
-  dependentDeductionMonthly: number;// 4,400,000 VNĐ
-  dependentDeductionYearly: number; // 52,800,000 VNĐ
-  baseSalary: number;               // 2,340,000 VNĐ
-  maxInsuranceBaseMultiplier: number;// 20 (lần mức lương cơ sở)
+  personalDeductionMonthly: number;
+  personalDeductionYearly: number;
+  dependentDeductionMonthly: number;
+  dependentDeductionYearly: number;
+  baseSalary: number;
+  regionalMinWageZone1: number;
+  maxInsuranceBaseMultiplier: number;
   insuranceRates: {
-    social: number;       // 8.0%
-    health: number;       // 1.5%
-    unemployment: number; // 1.0%
+    social: number;
+    health: number;
+    unemployment: number;
   };
-  withholdingFlatRate: number;      // 10.0%
-  withholdingThreshold: number;     // 2,000,000 VNĐ/lần
-  exemptionThreshold: number;       // 50,000 VNĐ (Nghị định 126/2020)
-  maxVoluntaryPensionYearly: number;// 12,000,000 VNĐ
+  withholdingFlatRate: number;
+  withholdingThreshold: number;
+  exemptionThreshold: number;
+  maxVoluntaryPensionYearly: number;
   taxBrackets: TaxBracketDto[];
   progressiveTaxBrackets?: DynamicTaxBracket[];
   settlementDeadlineConfig?: SettlementDeadlineConfigDto;

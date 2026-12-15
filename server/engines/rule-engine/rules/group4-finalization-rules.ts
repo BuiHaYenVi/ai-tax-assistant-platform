@@ -1,23 +1,65 @@
-// ==============================================================================
-// Nhóm 4: Quyết toán, Ủy quyền & Ngưỡng Rủi ro (R12 - R15)
-// Hệ thống: ThuTra TNCN - Giai đoạn 3
-// ==============================================================================
-
 import { BaseRule } from '../rule.interface';
 import { AuditContext, RuleExecutionResult, AuditSeverity, AuditStatus } from '../../../types/audit.types';
+import { DocumentType } from '../../../types/document.types';
+import { TaxCalculatorEngine } from '../../tax-calculator.engine';
 
-/**
- * R12: Đánh giá điều kiện ủy quyền quyết toán thay tại tổ chức chi trả
- */
-export class RuleR12AuthorizationEligibility implements BaseRule {
+function safeParseOcrPayload(raw: unknown): Record<string, any> {
+  if (!raw) return {};
+  if (typeof raw === 'object') return raw as Record<string, any>;
+  if (typeof raw === 'string') {
+    try {
+      return JSON.parse(raw) || {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+export class RuleR12CharityDeduction implements BaseRule {
   public readonly code = 'R12';
-  public readonly name = 'Kiểm tra điều kiện ủy quyền quyết toán thay';
+  public readonly name = 'Kiểm tra giảm trừ đóng góp từ thiện, nhân đạo, khuyến học hợp lệ';
+  public readonly defaultSeverity = AuditSeverity.WARNING;
+  public readonly category = 'DEDUCTIONS';
+
+  public async execute(context: AuditContext): Promise<RuleExecutionResult> {
+    const charityAmount = context.calculation?.charityDeduction || 0;
+    const hasCharityDoc = context.documents.some(
+      (doc) => doc.doc_type === DocumentType.CHARITY_RECEIPT
+    );
+
+    if (charityAmount > 0 && !hasCharityDoc) {
+      return {
+        ruleCode: this.code,
+        ruleName: this.name,
+        severity: this.defaultSeverity,
+        status: AuditStatus.WARNING,
+        message: `Kê khai giảm trừ đóng góp từ thiện, nhân đạo (${charityAmount.toLocaleString('vi-VN')} VNĐ) nhưng chưa tải lên biên lai/chứng từ hợp pháp.`,
+        details: { charityAmount, hasCharityDoc },
+        suggestedFix: 'Bổ sung chứng từ thu của tổ chức từ thiện, nhân đạo, khuyến học được thành lập hợp pháp theo Khoản 3 Điều 9 TT 111/2013/TT-BTC.',
+      };
+    }
+
+    return {
+      ruleCode: this.code,
+      ruleName: this.name,
+      severity: AuditSeverity.INFO,
+      status: AuditStatus.PASSED,
+      message: 'Khoản giảm trừ đóng góp từ thiện, nhân đạo, khuyến học đáp ứng quy định Khoản 3 Điều 9 TT 111/2013/TT-BTC.',
+      details: { charityAmount },
+    };
+  }
+}
+
+export class RuleR13AuthorizationEligibility implements BaseRule {
+  public readonly code = 'R13';
+  public readonly name = 'Kiểm tra điều kiện ủy quyền quyết toán thuế TNCN';
   public readonly defaultSeverity = AuditSeverity.CRITICAL;
   public readonly category = 'FINALIZATION_POLICY';
 
   public async execute(context: AuditContext): Promise<RuleExecutionResult> {
     const isMultiSource = context.incomeSources.length >= 2;
-    const isAuthorized = context.profile.isAuthorizedFinalization;
+    const isAuthorized = context.profile?.isAuthorizedFinalization;
 
     if (isMultiSource && isAuthorized) {
       return {
@@ -25,12 +67,12 @@ export class RuleR12AuthorizationEligibility implements BaseRule {
         ruleName: this.name,
         severity: this.defaultSeverity,
         status: AuditStatus.FAILED,
-        message: 'Vi phạm điều kiện ủy quyền: Cá nhân có thu nhập từ 2 nơi trở lên trong năm không thuộc diện được ủy quyền quyết toán thay.',
+        message: 'Vi phạm điều kiện ủy quyền: Cá nhân có thu nhập từ 2 nơi trở lên không được ủy quyền quyết toán thay.',
         details: {
           incomeSourcesCount: context.incomeSources.length,
           isAuthorizedFinalization: isAuthorized,
         },
-        suggestedFix: 'Theo Điểm d Khoản 6 Điều 8 Nghị định 126/2020/NĐ-CP, bạn phải trực tiếp kê khai quyết toán thuế với Cơ quan Thuế (sử dụng Mẫu 02/QTT-TNCN), không được ủy quyền cho cơ quan chi trả.',
+        suggestedFix: 'Theo Điểm d Khoản 6 Điều 8 NĐ 126/2020/NĐ-CP, cá nhân có từ 2 nguồn thu nhập trở lên phải trực tiếp quyết toán với Cơ quan Thuế theo Mẫu 02/QTT-TNCN.',
       };
     }
 
@@ -39,112 +81,121 @@ export class RuleR12AuthorizationEligibility implements BaseRule {
       ruleName: this.name,
       severity: this.defaultSeverity,
       status: AuditStatus.PASSED,
-      message: 'Hình thức kê khai quyết toán (trực tiếp hoặc ủy quyền) phù hợp với quy định hiện hành.',
+      message: 'Hình thức quyết toán (ủy quyền hoặc trực tiếp kê khai) phù hợp Điểm d Khoản 6 Điều 8 NĐ 126/2020/NĐ-CP.',
     };
   }
 }
 
-/**
- * R13: Số tiền đề nghị hoàn thuế vượt ngưỡng kiểm toán tự động
- */
-export class RuleR13HighRefundThreshold implements BaseRule {
-  public readonly code = 'R13';
-  public readonly name = 'Kiểm tra ngưỡng tiền hoàn thuế tự động';
-  public readonly defaultSeverity = AuditSeverity.INFO;
-  public readonly category = 'FINALIZATION_POLICY';
-
-  public async execute(context: AuditContext): Promise<RuleExecutionResult> {
-    const refund = context.calculation.taxRefund;
-
-    // Ngưỡng hoàn thuế lớn (> 50 triệu VNĐ) cần lưu ý hồ sơ chứng từ gốc chặt chẽ
-    if (refund >= 50000000) {
-      return {
-        ruleCode: this.code,
-        ruleName: this.name,
-        severity: this.defaultSeverity,
-        status: AuditStatus.WARNING,
-        message: `Số tiền đề nghị hoàn thuế lớn (${refund.toLocaleString('vi-VN')} VNĐ). Cần chuẩn bị đầy đủ chứng từ gốc đối chiếu với Kho Bạc Nhà nước.`,
-        details: { refundAmount: refund },
-        suggestedFix: 'Đảm bảo thông tin số tài khoản ngân hàng chính chủ khớp 100% với CCCD để Cục Thuế duyệt lệnh hoàn tiền nhanh chóng qua Napas.',
-      };
-    }
-
-    return {
-      ruleCode: this.code,
-      ruleName: this.name,
-      severity: this.defaultSeverity,
-      status: AuditStatus.PASSED,
-      message: 'Số tiền hoàn thuế nằm trong ngưỡng thẩm tra tự động thông thường.',
-    };
-  }
-}
-
-/**
- * R14: Rủi ro nộp hồ sơ quyết toán trễ hạn đối với trường hợp phát sinh thuế phải nộp thêm
- */
-export class RuleR14LateFilingRisk implements BaseRule {
+export class RuleR14ElectronicCertificateReconciliation implements BaseRule {
   public readonly code = 'R14';
-  public readonly name = 'Cảnh báo rủi ro nộp hồ sơ quyết toán trễ hạn';
-  public readonly defaultSeverity = AuditSeverity.WARNING;
-  public readonly category = 'FINALIZATION_POLICY';
+  public readonly name = 'Đối chiếu tổng thuế tạm khấu trừ với chứng từ điện tử e-Chungtu';
+  public readonly defaultSeverity = AuditSeverity.CRITICAL;
+  public readonly category = 'RECONCILIATION';
 
   public async execute(context: AuditContext): Promise<RuleExecutionResult> {
-    const taxPayable = context.calculation.taxPayable;
-    const taxYear = context.profile.taxYear;
-    const currentYear = new Date().getFullYear();
+    const docNumbers = new Map<string, number>();
+    const duplicates: string[] = [];
 
-    // Hạn chót quyết toán cá nhân trực tiếp thường là ngày cuối cùng của tháng thứ 4 (02/05)
-    // Nếu có thuế phải nộp thêm và quyết toán kỳ quá khứ
-    if (taxPayable > 0 && taxYear < currentYear) {
+    for (const doc of context.documents) {
+      const payload = safeParseOcrPayload(doc.ocr_extracted_payload);
+      const num = payload.document_number?.trim().toUpperCase();
+      if (num) {
+        const count = (docNumbers.get(num) || 0) + 1;
+        docNumbers.set(num, count);
+        if (count === 2) {
+          duplicates.push(payload.document_number.trim());
+        }
+      }
+    }
+
+    if (duplicates.length > 0) {
       return {
         ruleCode: this.code,
         ruleName: this.name,
-        severity: this.defaultSeverity,
+        severity: AuditSeverity.CRITICAL,
+        status: AuditStatus.FAILED,
+        message: `Phát hiện ${duplicates.length} số chứng từ khấu trừ điện tử bị trùng lặp: [${duplicates.join(', ')}].`,
+        details: { duplicateNumbers: duplicates },
+        suggestedFix: 'Xóa bỏ chứng từ trùng lặp theo quy chuẩn NĐ 123/2020/NĐ-CP và TT 78/2021/TT-BTC.',
+      };
+    }
+
+    const unverifiedDocs = context.documents.filter((doc) => doc.verification_status === 'unverified');
+    if (unverifiedDocs.length > 0) {
+      return {
+        ruleCode: this.code,
+        ruleName: this.name,
+        severity: AuditSeverity.WARNING,
         status: AuditStatus.WARNING,
-        message: `Hồ sơ có số thuế phải nộp thêm ${taxPayable.toLocaleString('vi-VN')} VNĐ cho kỳ thuế ${taxYear}. Nguy cơ phát sinh tiền phạt chậm nộp 0.03%/ngày theo Luật Quản lý Thuế.`,
-        details: { taxPayable, taxYear },
-        suggestedFix: 'Nộp ngay số tiền thuế phát sinh vào Kho Bạc Nhà nước thông qua ứng dụng eTax Mobile để dừng tính tiền chậm nộp.',
+        message: `Còn ${unverifiedDocs.length} chứng từ khấu trừ chưa được đối soát xác nhận chính thức.`,
+        details: { unverifiedCount: unverifiedDocs.length, docNames: unverifiedDocs.map((d) => d.file_name) },
+        suggestedFix: 'Nhấn "Đối soát & Xác nhận" cho toàn bộ chứng từ trước khi xuất tờ khai 02/QTT-TNCN.',
+      };
+    }
+
+    const sourcesCount = context.incomeSources.length;
+    const docsCount = context.documents.length;
+    if (sourcesCount >= 1 && docsCount < sourcesCount) {
+      return {
+        ruleCode: this.code,
+        ruleName: this.name,
+        severity: AuditSeverity.WARNING,
+        status: AuditStatus.WARNING,
+        message: `Hồ sơ có ${sourcesCount} nguồn thu nhưng mới tải lên ${docsCount} chứng từ khấu trừ điện tử.`,
+        details: { sourcesCount, docsCount, missingCount: sourcesCount - docsCount },
+        suggestedFix: 'Bổ sung đủ chứng từ khấu trừ TNCN điện tử theo NĐ 123/2020/NĐ-CP & TT 78/2021/TT-BTC.',
+      };
+    }
+
+    const totalWithheldSources = context.incomeSources.reduce((s, x) => s + Number(x.taxWithheld || 0), 0);
+    const totalWithheldDocs = context.documents.reduce((s, d) => {
+      const payload = safeParseOcrPayload(d.ocr_extracted_payload);
+      return s + Number(payload.tax_deducted || 0);
+    }, 0);
+    const diff = Math.abs(totalWithheldSources - totalWithheldDocs);
+
+    if (docsCount > 0 && sourcesCount > 0 && diff > 1000) {
+      return {
+        ruleCode: this.code,
+        ruleName: this.name,
+        severity: AuditSeverity.WARNING,
+        status: AuditStatus.WARNING,
+        message: `Chênh lệch ${TaxCalculatorEngine.roundCurrency(diff).toLocaleString('vi-VN')} VNĐ giữa tổng thuế đã khấu trừ kê khai và chứng từ điện tử.`,
+        details: { totalWithheldSources, totalWithheldDocs, difference: diff },
+        suggestedFix: 'Đối chiếu lại tổng thuế tạm khấu trừ giữa nguồn thu nhập và chứng từ khấu trừ điện tử.',
       };
     }
 
     return {
       ruleCode: this.code,
       ruleName: this.name,
-      severity: this.defaultSeverity,
+      severity: AuditSeverity.INFO,
       status: AuditStatus.PASSED,
-      message: 'Không phát sinh rủi ro tiền phạt chậm nộp hồ sơ quyết toán thuế.',
+      message: 'Tổng thuế tạm khấu trừ khớp hoàn toàn với chứng từ khấu trừ TNCN điện tử theo NĐ 123/2020/NĐ-CP và TT 78/2021/TT-BTC.',
     };
   }
 }
 
-/**
- * R15: Đánh giá tổng hợp mức độ rủi ro giải trình thanh tra thuế
- */
-export class RuleR15ComprehensiveRiskScore implements BaseRule {
+export class RuleR15SmallTaxExemption implements BaseRule {
   public readonly code = 'R15';
-  public readonly name = 'Đánh giá mức độ rủi ro giải trình tổng hợp';
+  public readonly name = 'Miễn nộp thêm thuế sau quyết toán khi phát sinh từ 50.000 VNĐ trở xuống';
   public readonly defaultSeverity = AuditSeverity.INFO;
   public readonly category = 'FINALIZATION_POLICY';
 
   public async execute(context: AuditContext): Promise<RuleExecutionResult> {
-    const multiSources = context.incomeSources.length >= 2;
-    const hasUnverifiedDocs = context.documents.some((d) => d.verification_status === 'unverified');
-    const largeRefund = context.calculation.taxRefund > 30000000;
+    const exemptionThreshold = context.systemConfig?.exemptionThreshold ?? 50000;
+    const liability = context.calculation?.taxLiability || 0;
+    const deducted = context.calculation?.taxDeducted || 0;
+    const rawPayable = Math.max(0, liability - deducted);
 
-    let riskFactorsCount = 0;
-    if (multiSources) riskFactorsCount++;
-    if (hasUnverifiedDocs) riskFactorsCount++;
-    if (largeRefund) riskFactorsCount++;
-
-    if (riskFactorsCount >= 2) {
+    if (context.calculation?.isExemptUnder50k || (rawPayable > 0 && rawPayable <= exemptionThreshold)) {
       return {
         ruleCode: this.code,
         ruleName: this.name,
         severity: this.defaultSeverity,
-        status: AuditStatus.WARNING,
-        message: 'Hồ sơ có nhiều yếu tố cần giải trình (đa nguồn thu, tiền hoàn lớn hoặc chứng từ chưa chuẩn hóa).',
-        details: { riskFactorsCount, multiSources, hasUnverifiedDocs, largeRefund },
-        suggestedFix: 'Khuyến nghị rà soát kỹ bảng kê Form 02/QTT-TNCN và tải đủ các chứng từ khấu trừ điện tử trước khi nộp.',
+        status: AuditStatus.PASSED,
+        message: `Số thuế phát sinh phải nộp thêm (${rawPayable.toLocaleString('vi-VN')} VNĐ) nhỏ hơn hoặc bằng ${exemptionThreshold.toLocaleString('vi-VN')} VNĐ nên được miễn nộp theo Điểm b Khoản 2 Điều 79 Luật QLT 38/2019/QH14 và NĐ 126/2020/NĐ-CP.`,
+        details: { rawPayable, exemptionThreshold, taxPayableFinal: 0 },
       };
     }
 
@@ -153,7 +204,8 @@ export class RuleR15ComprehensiveRiskScore implements BaseRule {
       ruleName: this.name,
       severity: this.defaultSeverity,
       status: AuditStatus.PASSED,
-      message: 'Mức độ rủi ro hồ sơ thấp, đủ điều kiện thông quan quyết toán tự động.',
+      message: `Áp dụng chuẩn ngưỡng miễn nộp thêm thuế quyết toán <= ${exemptionThreshold.toLocaleString('vi-VN')} VNĐ theo Luật QLT 38/2019/QH14 và NĐ 126/2020/NĐ-CP.`,
+      details: { exemptionThreshold, taxPayable: context.calculation?.taxPayable || 0 },
     };
   }
 }

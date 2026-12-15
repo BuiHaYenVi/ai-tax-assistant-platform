@@ -125,10 +125,12 @@ export interface AuditContext {
     withholdingThreshold?: number;
     withholdingFlatRate?: number;
     baseSalary?: number;
+    regionalMinWageZone1?: number;
     maxInsuranceBaseMultiplier?: number;
     socialInsuranceRate?: number;
     healthInsuranceRate?: number;
     unemploymentInsuranceRate?: number;
+    taxBrackets?: Array<{ bracket: number; min: number; max: number | null; rate: number }>;
   };
 }
 
@@ -154,6 +156,7 @@ export interface AuditRunResponseDto {
  */
 export interface QuickCalculationRequestDto {
   profileId?: string;
+  taxYear?: number;
   grossIncome?: number;
   dependentsCount?: number;
   dependentMonthsTotal?: number;
@@ -162,7 +165,6 @@ export interface QuickCalculationRequestDto {
   taxWithheld?: number;
   monthsInYear?: number;
   voluntaryPensionDeduction?: number;
-  // Tham số mô phỏng động (Dynamic simulation parameters)
   additionalDependents?: number;
   additionalPension?: number;
 }

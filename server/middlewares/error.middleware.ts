@@ -4,6 +4,7 @@
 // ==============================================================================
 
 import { Request, Response, NextFunction } from 'express';
+import multer from 'multer';
 import { AppError } from '../errors/app-error';
 import type { ApiErrorResponse } from '../types/api.types';
 import { env } from '../config/env.config';
@@ -19,15 +20,22 @@ export function errorMiddleware(
   let errorCode = 'INTERNAL_SERVER_ERROR';
   let errors: Array<{ field?: string; message: string; code?: string }> | undefined = undefined;
 
-  // 1. Trường hợp lỗi nghiệp vụ được định nghĩa sẵn (AppError)
   if (err instanceof AppError) {
     statusCode = err.statusCode;
     message = err.message;
     errorCode = err.errorCode;
     errors = err.errors;
-  }
-  // 2. Lỗi cơ sở dữ liệu PostgreSQL (Mã lỗi chuẩn PG)
-  else if (err.code) {
+  } else if (err instanceof multer.MulterError) {
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      statusCode = 413;
+      message = 'Dung lượng tệp tải lên vượt quá giới hạn tối đa 30MB.';
+      errorCode = 'LIMIT_FILE_SIZE';
+    } else {
+      statusCode = 400;
+      message = err.message || 'Tệp tải lên không hợp lệ.';
+      errorCode = err.code || 'UPLOAD_ERROR';
+    }
+  } else if (err.code) {
     switch (err.code) {
       case '23505': // unique_violation
         statusCode = 409;

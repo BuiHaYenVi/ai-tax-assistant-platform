@@ -40,6 +40,7 @@ export interface DynamicTaxConfig {
   maxPensionYearly?: number;
   exemptionThreshold?: number;
   baseSalary?: number;
+  regionalMinWageZone1?: number;
   maxInsuranceBaseMultiplier?: number;
   totalInsuranceRate?: number;
   socialInsuranceRate?: number;
@@ -224,9 +225,24 @@ export class TaxCalculatorEngine {
     return this.calculateBrackets(taxableIncome, 'yearly', customBrackets);
   }
 
-  /**
-   * Tính toán toàn diện bảng kê nghĩa vụ thuế từ các số liệu đầu vào
-   */
+  public static resolveConfigForTaxYear(
+    baseConfig?: DynamicTaxConfig,
+    taxYear?: number | null
+  ): DynamicTaxConfig {
+    const resolved: DynamicTaxConfig = { ...(baseConfig || {}) };
+    if (taxYear !== undefined && taxYear !== null && taxYear <= 2025) {
+      return {
+        ...resolved,
+        personalMonthly: 11000000,
+        dependentMonthly: 4400000,
+        withholdingThreshold: 2000000,
+        baseSalary: 2340000,
+        taxBrackets: DEFAULT_DYNAMIC_TAX_BRACKETS,
+      };
+    }
+    return resolved;
+  }
+
   public static calculate(params: {
     grossIncome: number;
     personalDeductionMonths?: number;

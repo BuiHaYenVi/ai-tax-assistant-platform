@@ -3,12 +3,14 @@
 // Hệ thống: ThuTra TNCN - Giai đoạn 4.2
 // ==============================================================================
 
+import crypto from 'crypto';
 import { PoolClient } from 'pg';
-import { pool } from '../config/database';
+import { pool, withUserContext } from '../config/database';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { env } from '../config/env.config';
 import { settingService } from './setting.service';
 import { ValidationError, NotFoundError, AppError } from '../errors/app-error';
+import type { UserContext } from '../types/auth.types';
 
 export interface IngestDocumentOptions {
   fileBuffer: Buffer;
@@ -18,6 +20,7 @@ export interface IngestDocumentOptions {
   title?: string;
   category?: string;
   userId?: string;
+  userContext?: UserContext;
   effectiveFromYear?: number | null;
   effectiveToYear?: number | null;
   isActive?: boolean;
@@ -36,6 +39,12 @@ export interface IngestResult {
   isActive: boolean;
   replacedDocumentCodes: string[];
   deactivatedCount: number;
+  vectorStatus: 'Ready' | 'Degraded';
+  degradedChunksCount: number;
+  uploadCount: number;
+  contentHash: string;
+  wasUpdated: boolean;
+  warning?: string;
 }
 
 export interface ReplacedDocumentConflict {
@@ -46,14 +55,40 @@ export interface ReplacedDocumentConflict {
   isActive: boolean;
 }
 
+export interface NormalizedTaxBracketPreview {
+  bracket: number;
+  level: number;
+  tier: number;
+  min: number;
+  minIncome: number;
+  max: number | null;
+  maxIncome: number | null;
+  rate: number;
+  quickDeduction: number;
+}
+
 export interface ProposedSettingChange {
   settingKey: string;
   label: string;
-  oldValue: number | string | any;
-  newValue: number | string | any;
+  oldValue: number | string | NormalizedTaxBracketPreview[] | any;
+  newValue: number | string | NormalizedTaxBracketPreview[] | any;
   unit: string;
   citation: string;
   effectiveDate?: string | null;
+  comparisonSummary?: string;
+}
+
+export interface PreviewChunkItem {
+  index: number;
+  wordCount: number;
+  content: string;
+}
+
+export interface PreviewDuplicateMatch {
+  id: string;
+  code: string;
+  title: string;
+  matchReason: 'content' | 'title';
 }
 
 export interface PreviewRagDocumentResult {
@@ -68,7 +103,11 @@ export interface PreviewRagDocumentResult {
   replacedDocuments: ReplacedDocumentConflict[];
   unmatchedReplacedCodes: string[];
   proposedSettingChanges: ProposedSettingChange[];
+  suggestedSettings?: ProposedSettingChange[];
   chunksCountPreview: number;
+  chunksPreview: PreviewChunkItem[];
+  contentHash: string;
+  duplicateMatches: PreviewDuplicateMatch[];
   usedFallback: boolean;
 }
 
@@ -112,11 +151,11 @@ export class RagService {
     let rawText = '';
     const lowerName = originalName.toLowerCase();
 
-    // 1.1. Trích xuất text tùy theo định dạng tệp
     if (
       mimeType === 'text/plain' ||
-      mimeType.startsWith('text/') ||
-      lowerName.endsWith('.txt')
+      mimeType === 'text/markdown' ||
+      lowerName.endsWith('.txt') ||
+      lowerName.endsWith('.md')
     ) {
       rawText = fileBuffer.toString('utf-8');
     } else if (mimeType === 'application/pdf' || lowerName.endsWith('.pdf')) {
@@ -126,56 +165,82 @@ export class RagService {
         await parser.load();
         const parsed = await parser.getText();
         rawText = parsed?.text || '';
-      } catch (err: unknown) {
-        console.warn('[RagService] PDFParse cảnh báo, thử bóc tách text thô:', err);
-        rawText = fileBuffer.toString('utf-8');
+      } catch {
+        throw new ValidationError(
+          'Không thể trích xuất văn bản từ tệp PDF (tệp có thể là bản scan ảnh hoặc bị hỏng). Vui lòng sử dụng PDF có lớp văn bản hoặc chuyển đổi sang .docx / .txt.'
+        );
       }
+
+      if (rawText.replace(/\s+/g, '').length < 20) {
+        throw new ValidationError(
+          'Tệp PDF không chứa lớp văn bản hợp lệ (có thể là PDF scan dạng ảnh). Vui lòng dùng PDF có lớp văn bản hoặc chuyển sang định dạng .docx / .txt.'
+        );
+      }
+    } else if (mimeType === 'application/msword' || lowerName.endsWith('.doc')) {
+      throw new ValidationError(
+        'Định dạng .doc nhị phân cũ không được hỗ trợ. Vui lòng chuyển tệp sang .docx, .pdf, .txt hoặc .md.'
+      );
     } else if (
       mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
-      mimeType === 'application/msword' ||
-      lowerName.endsWith('.docx') ||
-      lowerName.endsWith('.doc')
+      lowerName.endsWith('.docx')
     ) {
       try {
         const mammoth = await import('mammoth');
         const res = await mammoth.extractRawText({ buffer: fileBuffer });
         rawText = res?.value || '';
-      } catch (err: unknown) {
-        console.warn('[RagService] Mammoth DOCX parsing error:', err);
-        rawText = fileBuffer.toString('utf-8');
+      } catch {
+        throw new ValidationError(
+          'Không thể đọc nội dung tệp .docx. Vui lòng kiểm tra lại định dạng tệp Word hợp lệ.'
+        );
       }
     } else {
-      rawText = fileBuffer.toString('utf-8');
+      throw new ValidationError(
+        'Định dạng tệp không được hỗ trợ. Chỉ chấp nhận .pdf, .docx, .txt hoặc .md.'
+      );
     }
 
-    // Làm sạch ký tự lạ, loại bỏ BOM và chuẩn hóa ngắt dòng
     const cleanedText = rawText
       .replace(/^\uFEFF/, '')
       .replace(/\r\n/g, '\n')
       .replace(/\r/g, '\n')
       .replace(/\t/g, ' ')
       .replace(/[ \u00a0]+/g, ' ')
+      .replace(/\n{3,}/g, '\n\n')
       .trim();
 
     if (!cleanedText || cleanedText.length < 5) {
       throw new ValidationError('Tệp tải lên không chứa văn bản hợp lệ hoặc không thể bóc tách nội dung.');
     }
 
-    // 1.2. Phân đoạn thông minh (Chunking) theo cấu trúc đoạn văn bản pháp quy
-    // Khoảng 300 - 500 từ / chunk, ưu tiên ngắt theo dấu xuống dòng hoặc kết thúc câu
-    const paragraphs = cleanedText
+    const structuredText = cleanedText.replace(
+      /\n(?=(?:Chương|CHƯƠNG|Phần|PHẦN|Mục|MỤC|Điều|ĐIỀU)\s+(?:[IVXLC\d]+)\b)/g,
+      '\n\n'
+    );
+
+    const paragraphs = structuredText
       .split(/\n\s*\n/)
       .map((p) => p.trim())
       .filter((p) => p.length > 0);
 
-    const chunks: string[] = [];
+    const isLegalHeader = (text: string): boolean =>
+      /^(?:Chương|CHƯƠNG|Phần|PHẦN|Mục|MỤC|Điều|ĐIỀU)\s+[IVXLC\d]+\b/.test(text);
+
+    const hardSplitWords = (words: string[], maxWords: number = 450): string[][] => {
+      const slices: string[][] = [];
+      for (let idx = 0; idx < words.length; idx += maxWords) {
+        slices.push(words.slice(idx, idx + maxWords));
+      }
+      return slices;
+    };
+
+    const baseChunks: string[] = [];
     let currentChunkWords: string[] = [];
 
     const flushChunk = () => {
       if (currentChunkWords.length > 0) {
         const chunkStr = currentChunkWords.join(' ').trim();
         if (chunkStr.length > 0) {
-          chunks.push(chunkStr);
+          baseChunks.push(chunkStr);
         }
         currentChunkWords = [];
       }
@@ -183,13 +248,27 @@ export class RagService {
 
     for (const paragraph of paragraphs) {
       const pWords = paragraph.split(/\s+/).filter(Boolean);
+      if (pWords.length === 0) continue;
 
-      // Nếu đoạn văn bản quá dài (> 500 từ), chia nhỏ tiếp theo câu
-      if (pWords.length > 500) {
+      if (isLegalHeader(paragraph) && currentChunkWords.length >= 250) {
+        flushChunk();
+      }
+
+      if (pWords.length > 450) {
         flushChunk();
         const sentences = paragraph.split(/(?<=[.!?])\s+/).filter(Boolean);
         for (const sentence of sentences) {
           const sWords = sentence.split(/\s+/).filter(Boolean);
+          if (sWords.length > 450) {
+            flushChunk();
+            const slices = hardSplitWords(sWords, 450);
+            for (const slice of slices) {
+              if (slice.length > 0) {
+                baseChunks.push(slice.join(' ').trim());
+              }
+            }
+            continue;
+          }
           if (currentChunkWords.length + sWords.length > 450) {
             flushChunk();
           }
@@ -199,7 +278,6 @@ export class RagService {
         continue;
       }
 
-      // Nếu cộng thêm đoạn này mà vượt quá 450 từ -> chốt chunk hiện tại
       if (currentChunkWords.length + pWords.length > 450 && currentChunkWords.length >= 200) {
         flushChunk();
       }
@@ -209,10 +287,21 @@ export class RagService {
 
     flushChunk();
 
-    // Dự phòng trường hợp tài liệu chỉ có 1 đoạn không phân dòng
-    if (chunks.length === 0 && cleanedText.length > 0) {
-      chunks.push(cleanedText);
+    if (baseChunks.length === 0 && cleanedText.length > 0) {
+      const fallbackSlices = hardSplitWords(cleanedText.split(/\s+/).filter(Boolean), 450);
+      for (const slice of fallbackSlices) {
+        baseChunks.push(slice.join(' ').trim());
+      }
     }
+
+    const OVERLAP_WORDS = 45;
+    const chunks = baseChunks.map((chunk, idx) => {
+      if (idx === 0) return chunk;
+      const prevWords = baseChunks[idx - 1].split(/\s+/).filter(Boolean);
+      const overlapSlice = prevWords.slice(-OVERLAP_WORDS);
+      if (overlapSlice.length === 0) return chunk;
+      return `${overlapSlice.join(' ')} ${chunk}`.trim();
+    });
 
     return {
       fullText: cleanedText,
@@ -220,48 +309,89 @@ export class RagService {
     };
   }
 
-  /**
-   * 2. Sinh vector embeddings 768 chiều từ Gemini AI
-   */
-  public async generateEmbeddings(text: string): Promise<number[]> {
-    try {
-      const client = this.getClient();
-      // Sử dụng gemini-embedding-001 với outputDimensionality 768
-      const model = client.getGenerativeModel({ model: 'gemini-embedding-001' });
+  private async generateEmbeddingDetailed(
+    text: string
+  ): Promise<{ embedding: number[]; usedFallback: boolean; errorReason?: string }> {
+    const maxAttempts = 3;
+    let lastErrorReason = '';
 
-      const embedPromise = model.embedContent({
-        content: { parts: [{ text }] },
-        outputDimensionality: 768,
-      });
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const client = this.getClient();
+        const model = client.getGenerativeModel({ model: 'gemini-embedding-001' });
 
-      const timeoutPromise = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('Timeout generateEmbeddings (8000ms)')), 8000)
-      );
+        const embedPromise = model.embedContent({
+          content: { parts: [{ text }] },
+          outputDimensionality: 768,
+        });
 
-      const res = await Promise.race([embedPromise, timeoutPromise]);
+        const timeoutPromise = new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Timeout generateEmbeddings (8000ms)')), 8000)
+        );
 
-      if (res?.embedding?.values && res.embedding.values.length > 0) {
-        const values = res.embedding.values;
-        if (values.length === 768) {
-          return values;
+        const res = await Promise.race([embedPromise, timeoutPromise]);
+
+        if (res?.embedding?.values && res.embedding.values.length > 0) {
+          const values = res.embedding.values;
+          if (values.length === 768) {
+            return { embedding: values, usedFallback: false };
+          }
+          if (values.length > 768) {
+            return { embedding: values.slice(0, 768), usedFallback: false };
+          }
+          return {
+            embedding: [...values, ...new Array(768 - values.length).fill(0)],
+            usedFallback: false,
+          };
         }
-        // Chuẩn hóa về đúng 768 phần tử nếu model trả về kích thước khác
-        if (values.length > 768) {
-          return values.slice(0, 768);
+        throw new Error('Không nhận được vector embedding từ Gemini API');
+      } catch (err: any) {
+        lastErrorReason = err?.message || String(err);
+        const isRetryable =
+          lastErrorReason.includes('429') ||
+          lastErrorReason.includes('quota') ||
+          lastErrorReason.includes('ResourceExhausted') ||
+          lastErrorReason.includes('Timeout');
+
+        if (isRetryable && attempt < maxAttempts - 1) {
+          await new Promise((resolve) => setTimeout(resolve, 600 * (attempt + 1)));
+          continue;
         }
-        return [...values, ...new Array(768 - values.length).fill(0)];
+        break;
       }
-      throw new Error('Không nhận được vector embedding từ Gemini API');
-    } catch (err: any) {
-      const errMsg = err?.message || String(err);
-      if (errMsg.includes('429') || errMsg.includes('quota') || errMsg.includes('ResourceExhausted')) {
-        console.warn('[RagService] API Gemini embedding chạm hạn mức (429 Quota), kích hoạt ngay vector dự phòng...');
-      } else {
-        console.warn(`[RagService] Lỗi hoặc timeout (${errMsg.slice(0, 80)}), dùng vector dự phòng...`);
-      }
-      // Fallback vector 768 chiều dựa trên hash nội dung để đảm bảo không lỗi DB
-      return this.createDeterministicFallbackEmbedding(text, 768);
     }
+
+    console.warn(`[RagService] Embedding fallback kích hoạt (${lastErrorReason.slice(0, 100)})`);
+    return {
+      embedding: this.createDeterministicFallbackEmbedding(text, 768),
+      usedFallback: true,
+      errorReason: lastErrorReason,
+    };
+  }
+
+  public async generateEmbeddings(text: string): Promise<number[]> {
+    const detailed = await this.generateEmbeddingDetailed(text);
+    return detailed.embedding;
+  }
+
+  private async generateEmbeddingsBatch(
+    chunks: string[],
+    concurrency: number = 4
+  ): Promise<Array<{ embedding: number[]; usedFallback: boolean; errorReason?: string }>> {
+    const results: Array<{ embedding: number[]; usedFallback: boolean; errorReason?: string }> =
+      new Array(chunks.length);
+    let cursor = 0;
+
+    const workerCount = Math.min(Math.max(1, concurrency), chunks.length);
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (cursor < chunks.length) {
+        const currentIndex = cursor++;
+        results[currentIndex] = await this.generateEmbeddingDetailed(chunks[currentIndex]);
+      }
+    });
+
+    await Promise.all(workers);
+    return results;
   }
 
   /**
@@ -279,6 +409,44 @@ export class RagService {
     // Chuẩn hóa vector độ dài chuẩn L2
     const norm = Math.sqrt(vector.reduce((sum, val) => sum + val * val, 0)) || 1;
     return vector.map((val) => Number((val / norm).toFixed(6)));
+  }
+
+  private computeContentHash(fullText: string): string {
+    const normalized = (fullText || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    return crypto.createHash('sha256').update(normalized, 'utf8').digest('hex');
+  }
+
+  private normalizeTitleForCompare(title: string): string {
+    return (title || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  }
+
+  private findDuplicateMatches(
+    contentHash: string,
+    title: string,
+    existingDocs: any[]
+  ): PreviewDuplicateMatch[] {
+    const normalizedTitle = this.normalizeTitleForCompare(title);
+    const matches: PreviewDuplicateMatch[] = [];
+    for (const doc of existingDocs) {
+      const docHash = doc.contentHash || doc.content_hash || '';
+      const docTitleNorm = this.normalizeTitleForCompare(String(doc.title || ''));
+      if (docHash && docHash === contentHash) {
+        matches.push({
+          id: doc.id,
+          code: doc.code,
+          title: doc.title,
+          matchReason: 'content',
+        });
+      } else if (normalizedTitle && docTitleNorm === normalizedTitle) {
+        matches.push({
+          id: doc.id,
+          code: doc.code,
+          title: doc.title,
+          matchReason: 'title',
+        });
+      }
+    }
+    return matches;
   }
 
   private stripLeadingDocType(raw: string): string {
@@ -362,6 +530,155 @@ export class RagService {
     }
 
     return { replacedDocuments, unmatchedReplacedCodes };
+  }
+
+  private normalizeProgressiveBrackets(rawInput: any): NormalizedTaxBracketPreview[] {
+    let list: any[] = [];
+    if (Array.isArray(rawInput)) {
+      list = rawInput;
+    } else if (typeof rawInput === 'string') {
+      try {
+        const parsed = JSON.parse(rawInput);
+        if (Array.isArray(parsed)) list = parsed;
+      } catch {
+        return [];
+      }
+    }
+    if (list.length === 0) return [];
+
+    const mapped = list
+      .map((item: any, idx: number) => {
+        const bracket = Number(item?.bracket ?? item?.level ?? item?.tier ?? item?.bracketLevel ?? idx + 1);
+        const min = Number(item?.min ?? item?.minIncome ?? item?.monthlyMin ?? item?.monthly_min ?? 0);
+        const rawMax =
+          item?.max !== undefined
+            ? item.max
+            : item?.maxIncome !== undefined
+            ? item.maxIncome
+            : item?.monthlyMax !== undefined
+            ? item.monthlyMax
+            : item?.monthly_max;
+        const max = rawMax !== null && rawMax !== undefined && rawMax !== '' ? Number(rawMax) : null;
+        const rate = Number(item?.rate ?? item?.taxRate ?? item?.tax_rate ?? 0);
+        const providedQuick =
+          item?.quickDeduction !== undefined && item?.quickDeduction !== null && item?.quickDeduction !== ''
+            ? Number(item.quickDeduction)
+            : item?.subtractionAmount !== undefined && item?.subtractionAmount !== null && item?.subtractionAmount !== ''
+            ? Number(item.subtractionAmount)
+            : null;
+        return { bracket, min, max, rate, providedQuick };
+      })
+      .filter((b) => Number.isInteger(b.bracket) && b.bracket >= 1 && !Number.isNaN(b.min) && !Number.isNaN(b.rate))
+      .sort((a, b) => a.bracket - b.bracket);
+
+    let prevSub = 0;
+    let prevRate = 0;
+    return mapped.map((item, idx) => {
+      const quickDeduction =
+        idx === 0 ? 0 : prevSub + Math.round((item.min * (item.rate - prevRate)) / 100);
+      prevSub = quickDeduction;
+      prevRate = item.rate;
+      return {
+        bracket: item.bracket,
+        level: item.bracket,
+        tier: item.bracket,
+        min: item.min,
+        minIncome: item.min,
+        max: item.max,
+        maxIncome: item.max,
+        rate: item.rate,
+        quickDeduction,
+      };
+    });
+  }
+
+  private buildBracketComparisonSummary(
+    oldBrackets: NormalizedTaxBracketPreview[],
+    newBrackets: NormalizedTaxBracketPreview[]
+  ): string {
+    const oldRates = oldBrackets.map((b) => `${b.rate}%`).join(', ');
+    const newRates = newBrackets.map((b) => `${b.rate}%`).join(', ');
+    const topNew = newBrackets[newBrackets.length - 1];
+    const topThreshold = topNew ? `${(topNew.min / 1_000_000).toLocaleString('vi-VN')} triệu/tháng` : '';
+    return `${oldBrackets.length} bậc (${oldRates}) -> ${newBrackets.length} bậc (${newRates})${topThreshold ? `, bậc cao nhất > ${topThreshold}` : ''}`;
+  }
+
+  private extractProgressiveBracketsFromText(fullText: string): {
+    brackets: NormalizedTaxBracketPreview[];
+    citation: string;
+  } {
+    const lines = fullText.split(/\r?\n/).map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+    const extracted: Array<{ bracket: number; min: number; max: number | null; rate: number; rawLine: string }> = [];
+    const seenLevels = new Set<number>();
+
+    const parseThresholdValue = (numStr: string, hasMillionUnit: boolean): number => {
+      const raw = Number(numStr.replace(/\./g, '').replace(',', '.'));
+      if (Number.isNaN(raw)) return 0;
+      if (hasMillionUnit || raw < 1000) return Math.round(raw * 1_000_000);
+      return Math.round(raw);
+    };
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const levelMatch = line.match(/^(?:bậc\s*(?:thuế\s*)?(?:số\s*)?|b\.?\s*)([1-7])\b[\s:|\-]*(.*)$/i);
+      if (!levelMatch) continue;
+
+      const bracket = Number(levelMatch[1]);
+      if (seenLevels.has(bracket)) continue;
+
+      let candidateText = levelMatch[2] || '';
+      if (!candidateText.includes('%') && i + 1 < lines.length && lines[i + 1].includes('%')) {
+        candidateText = `${candidateText} ${lines[i + 1]}`.trim();
+      }
+      if (!candidateText.includes('%') && i + 2 < lines.length && lines[i + 2].includes('%')) {
+        candidateText = `${candidateText} ${lines[i + 2]}`.trim();
+      }
+
+      const rateMatch = candidateText.match(/(\d+(?:[.,]\d+)?)\s*%/);
+      if (!rateMatch) continue;
+      const rate = Number(rateMatch[1].replace(',', '.'));
+      const hasMillionContext = /triệu|tr\b/i.test(candidateText);
+
+      let min = 0;
+      let max: number | null = null;
+
+      const rangeMatch = candidateText.match(
+        /(?:trên|từ)\s*(\d+(?:[.,]\d+)*)\s*(?:triệu(?:\s*đồng)?)?\s*(?:đến|-|–)\s*(\d+(?:[.,]\d+)*)\s*(triệu(?:\s*đồng)?|đồng|VNĐ)?/i
+      );
+      const uptoMatch = candidateText.match(
+        /(?:đến|tới|dưới|<=)\s*(\d+(?:[.,]\d+)*)\s*(triệu(?:\s*đồng)?|đồng|VNĐ)?/i
+      );
+      const aboveMatch = candidateText.match(
+        /(?:trên|từ|lớn\s*hơn|>)\s*(\d+(?:[.,]\d+)*)\s*(triệu(?:\s*đồng)?|đồng|VNĐ)?/i
+      );
+
+      if (rangeMatch) {
+        const unitFlag = hasMillionContext || /triệu/i.test(rangeMatch[3] || '');
+        min = parseThresholdValue(rangeMatch[1], unitFlag);
+        max = parseThresholdValue(rangeMatch[2], unitFlag);
+      } else if (uptoMatch && bracket === 1) {
+        const unitFlag = hasMillionContext || /triệu/i.test(uptoMatch[2] || '');
+        min = 0;
+        max = parseThresholdValue(uptoMatch[1], unitFlag);
+      } else if (aboveMatch) {
+        const unitFlag = hasMillionContext || /triệu/i.test(aboveMatch[2] || '');
+        min = parseThresholdValue(aboveMatch[1], unitFlag);
+        max = null;
+      } else {
+        continue;
+      }
+
+      seenLevels.add(bracket);
+      extracted.push({ bracket, min, max, rate, rawLine: line });
+    }
+
+    if (extracted.length < 2) {
+      return { brackets: [], citation: '' };
+    }
+
+    const sorted = this.normalizeProgressiveBrackets(extracted);
+    const citationLines = extracted.map((e) => e.rawLine).join('; ').slice(0, 260);
+    return { brackets: sorted, citation: citationLines };
   }
 
   private resolveCurrentSettingValue(
@@ -497,7 +814,8 @@ export class RagService {
   private buildDeterministicPreviewFallback(
     fullText: string,
     fileName: string,
-    chunksCount: number,
+    chunksPreview: PreviewChunkItem[],
+    contentHash: string,
     currentSettings: Awaited<ReturnType<typeof settingService.getPublicSettings>>,
     existingDocs: any[]
   ): PreviewRagDocumentResult {
@@ -627,6 +945,25 @@ export class RagService {
       pushProposedSetting('base_salary', newVal, baseSalaryMatch[0]);
     }
 
+    const extractedBracketsResult = this.extractProgressiveBracketsFromText(fullText);
+    if (extractedBracketsResult.brackets.length >= 2) {
+      const normalizedOldBrackets = this.normalizeProgressiveBrackets(currentSettings.progressiveTaxBrackets);
+      const oldSig = JSON.stringify(normalizedOldBrackets.map((b) => ({ b: b.bracket, min: b.min, max: b.max, r: b.rate })));
+      const newSig = JSON.stringify(extractedBracketsResult.brackets.map((b) => ({ b: b.bracket, min: b.min, max: b.max, r: b.rate })));
+      if (oldSig !== newSig) {
+        proposedSettingChanges.push({
+          settingKey: 'progressive_tax_brackets',
+          label: 'Biểu thuế lũy tiến từng phần',
+          oldValue: normalizedOldBrackets,
+          newValue: extractedBracketsResult.brackets,
+          unit: 'bậc',
+          citation: extractedBracketsResult.citation || 'Biểu thuế lũy tiến từng phần trong văn bản',
+          effectiveDate: effectiveFromYear ? `${effectiveFromYear}-01-01` : null,
+          comparisonSummary: this.buildBracketComparisonSummary(normalizedOldBrackets, extractedBracketsResult.brackets),
+        });
+      }
+    }
+
     return {
       extractedMetadata: {
         code: extractedCode,
@@ -639,30 +976,53 @@ export class RagService {
       replacedDocuments,
       unmatchedReplacedCodes,
       proposedSettingChanges,
-      chunksCountPreview: chunksCount,
+      suggestedSettings: proposedSettingChanges,
+      chunksCountPreview: chunksPreview.length,
+      chunksPreview,
+      contentHash,
+      duplicateMatches: this.findDuplicateMatches(contentHash, extractedTitle, existingDocs),
       usedFallback: true,
     };
   }
 
-  /**
-   * 2.5. Tiền kiểm văn bản pháp luật bằng AI (Human-in-the-Loop Preview)
-   */
   public async previewDocument(
-    options: { fileBuffer: Buffer; mimeType: string; fileName: string },
-    client: PoolClient
+    options: {
+      fileBuffer: Buffer;
+      mimeType: string;
+      fileName: string;
+      userContext?: UserContext;
+    },
+    externalClient?: PoolClient
   ): Promise<PreviewRagDocumentResult> {
     const { fullText, chunks } = await this.parseAndChunkDocument(
       options.fileBuffer,
       options.mimeType,
       options.fileName
     );
-    const currentSettings = await settingService.getPublicSettings(client);
-    const existingDocs = await this.getDocuments(client);
+
+    const contentHash = this.computeContentHash(fullText);
+
+    const chunksPreview: PreviewChunkItem[] = chunks.map((content, idx) => ({
+      index: idx + 1,
+      wordCount: content.split(/\s+/).filter(Boolean).length,
+      content,
+    }));
+
+    const loadContextFromDb = async (client: PoolClient) => {
+      const settings = await settingService.getPublicSettings(client);
+      const docs = await this.getDocuments(client);
+      return { settings, docs };
+    };
+
+    const { settings: currentSettings, docs: existingDocs } = externalClient
+      ? await loadContextFromDb(externalClient)
+      : await withUserContext(options.userContext, loadContextFromDb);
 
     const fallback = this.buildDeterministicPreviewFallback(
       fullText,
       options.fileName,
-      chunks.length,
+      chunksPreview,
+      contentHash,
       currentSettings,
       existingDocs
     );
@@ -674,6 +1034,11 @@ export class RagService {
     const existingListText = existingDocs
       .map((d) => `- ${d.code}: ${d.title} (active=${d.is_active !== false})`)
       .join('\n');
+
+    const analysisText =
+      fullText.length > 24000
+        ? `${fullText.slice(0, 16000)}\n\n[... PHẦN GIỮA VĂN BẢN ĐƯỢC LƯỢC BỚT (${fullText.length - 24000} KÝ TỰ) ...]\n\n${fullText.slice(-8000)}`
+        : fullText;
 
     const prompt = `Bạn là Chuyên gia Pháp chế Thuế TNCN Việt Nam. Hãy phân tích văn bản quy phạm pháp luật sau và trả về DUY NHẤT một JSON object hợp lệ (không markdown) theo đúng schema:
 {
@@ -692,10 +1057,11 @@ export class RagService {
     {
       "settingKey": "personal_deduction_monthly | personal_deduction_yearly | dependent_deduction_monthly | dependent_deduction_yearly | base_salary | exemption_threshold | withholding_threshold | withholding_flat_rate | max_voluntary_pension_yearly | progressive_tax_brackets",
       "label": "Tên tham số tiếng Việt",
-      "newValue": number hoặc mảng 7 bậc [{bracket,min,max,rate}],
+      "newValue": "number cho các tham số đơn lẻ, HOẶC mảng các bậc cho progressive_tax_brackets: [{\"bracket\":1,\"level\":1,\"minIncome\":0,\"maxIncome\":10000000,\"rate\":5,\"quickDeduction\":0}, ...] (đơn vị VNĐ/tháng, bậc cao nhất maxIncome: null, hỗ trợ mọi số lượng bậc như 5 bậc hoặc 7 bậc)",
       "unit": "VNĐ/tháng | VNĐ/năm | VNĐ | % | bậc",
       "citation": "Trích nguyên văn ngắn gọn Điều/Khoản chứa số liệu",
-      "effectiveDate": "YYYY-MM-DD hoặc null"
+      "effectiveDate": "YYYY-MM-DD hoặc null",
+      "comparisonSummary": "Mô tả so sánh ngắn gọn giữa quy định cũ và mới nếu có"
     }
   ]
 }
@@ -706,6 +1072,8 @@ QUY TẮC BÓC TÁCH BẮT BUỘC:
    - Mức giảm trừ bản thân người nộp thuế/tháng -> "personal_deduction_monthly" (VNĐ).
    - Mức giảm trừ mỗi người phụ thuộc/tháng -> "dependent_deduction_monthly" (VNĐ).
    - Ngưỡng miễn thuế quyết toán ("miễn thuế ... từ Z đồng trở xuống") -> "exemption_threshold" (VNĐ).
+   - Ngưỡng thu nhập chịu thuế / ngưỡng khấu trừ tại nguồn -> "withholding_threshold" (VNĐ) hoặc "withholding_flat_rate" (%).
+   - Thay đổi biểu thuế lũy tiến từng phần (ví dụ rút gọn 7 bậc xuống 5 bậc hoặc đổi ngưỡng thu nhập/thuế suất từng bậc) -> "progressive_tax_brackets" với newValue là mảng đầy đủ các bậc (bracket, level, minIncome, maxIncome, rate, quickDeduction tính theo VNĐ/tháng).
 3. Với mỗi văn bản bị thay thế/bãi bỏ/sửa đổi, đối chiếu với DANH MỤC VĂN BẢN HIỆN CÓ bên dưới và ưu tiên ghi đúng số hiệu xuất hiện cạnh từ khóa đó.
 
 THAM SỐ THUẾ HIỆN HÀNH TRONG HỆ THỐNG:
@@ -719,13 +1087,14 @@ ${JSON.stringify({
   withholding_threshold: currentSettings.withholdingThreshold,
   withholding_flat_rate: currentSettings.withholdingFlatRate,
   max_voluntary_pension_yearly: currentSettings.maxVoluntaryPensionYearly,
+  progressive_tax_brackets: currentSettings.progressiveTaxBrackets,
 })}
 
 DANH MỤC VĂN BẢN HIỆN CÓ TRONG KHO RAG:
 ${existingListText || '(Trống)'}
 
 NỘI DUNG VĂN BẢN MỚI:
-${fullText.slice(0, 24000)}`;
+${analysisText}`;
 
     const candidateModels = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest'];
     const genClient = this.getClient();
@@ -756,6 +1125,23 @@ ${fullText.slice(0, 24000)}`;
         for (const ch of aiChanges) {
           if (!ch?.settingKey || ch.newValue === undefined || ch.newValue === null) continue;
           const resolved = this.resolveCurrentSettingValue(String(ch.settingKey), currentSettings);
+          if (resolved.canonicalKey === 'progressive_tax_brackets') {
+            const normalizedOld = this.normalizeProgressiveBrackets(resolved.oldValue);
+            const normalizedNew = this.normalizeProgressiveBrackets(ch.newValue);
+            if (normalizedNew.length === 0) continue;
+            proposedSettingChanges.push({
+              settingKey: resolved.canonicalKey,
+              label: ch.label || resolved.label,
+              oldValue: normalizedOld,
+              newValue: normalizedNew,
+              unit: ch.unit || resolved.unit,
+              citation: ch.citation || 'Theo nội dung văn bản tải lên',
+              effectiveDate: ch.effectiveDate || null,
+              comparisonSummary:
+                ch.comparisonSummary || this.buildBracketComparisonSummary(normalizedOld, normalizedNew),
+            });
+            continue;
+          }
           proposedSettingChanges.push({
             settingKey: resolved.canonicalKey,
             label: ch.label || resolved.label,
@@ -764,13 +1150,26 @@ ${fullText.slice(0, 24000)}`;
             unit: ch.unit || resolved.unit,
             citation: ch.citation || 'Theo nội dung văn bản tải lên',
             effectiveDate: ch.effectiveDate || null,
+            comparisonSummary: ch.comparisonSummary || undefined,
           });
         }
 
+        const mergedSettingChanges = (() => {
+          const merged = [...proposedSettingChanges];
+          const existingKeys = new Set(merged.map((m) => m.settingKey));
+          for (const fbItem of fallback.proposedSettingChanges) {
+            if (!existingKeys.has(fbItem.settingKey)) {
+              merged.push(fbItem);
+            }
+          }
+          return merged;
+        })();
+
+        const resolvedTitle = String(meta.title || fallback.extractedMetadata.title).trim();
         return {
           extractedMetadata: {
             code: String(meta.code || fallback.extractedMetadata.code).trim(),
-            title: String(meta.title || fallback.extractedMetadata.title).trim(),
+            title: resolvedTitle,
             category: String(meta.category || fallback.extractedMetadata.category).trim(),
             effectiveFromYear: meta.effectiveFromYear ? Number(meta.effectiveFromYear) : fallback.extractedMetadata.effectiveFromYear,
             effectiveToYear: meta.effectiveToYear ? Number(meta.effectiveToYear) : null,
@@ -778,17 +1177,12 @@ ${fullText.slice(0, 24000)}`;
           },
           replacedDocuments: matchedResult.replacedDocuments.length > 0 ? matchedResult.replacedDocuments : fallback.replacedDocuments,
           unmatchedReplacedCodes: matchedResult.unmatchedReplacedCodes,
-          proposedSettingChanges: (() => {
-            const merged = [...proposedSettingChanges];
-            const existingKeys = new Set(merged.map((m) => m.settingKey));
-            for (const fbItem of fallback.proposedSettingChanges) {
-              if (!existingKeys.has(fbItem.settingKey)) {
-                merged.push(fbItem);
-              }
-            }
-            return merged;
-          })(),
+          proposedSettingChanges: mergedSettingChanges,
+          suggestedSettings: mergedSettingChanges,
           chunksCountPreview: chunks.length,
+          chunksPreview,
+          contentHash,
+          duplicateMatches: this.findDuplicateMatches(contentHash, resolvedTitle, existingDocs),
           usedFallback: false,
         };
       } catch (err: any) {
@@ -806,17 +1200,18 @@ ${fullText.slice(0, 24000)}`;
   /**
    * 3. Nạp tài liệu toàn trình: Parse -> Chunk -> Embed -> Insert Database -> Cập nhật vòng đời văn bản cũ
    */
-  public async ingestDocument(options: IngestDocumentOptions, client: PoolClient): Promise<IngestResult> {
+  public async ingestDocument(
+    options: IngestDocumentOptions,
+    externalClient?: PoolClient
+  ): Promise<IngestResult> {
     const { fileBuffer, mimeType, fileName, userId } = options;
 
-    // 3.1. Bóc tách và chunking văn bản
     const { fullText, chunks } = await this.parseAndChunkDocument(fileBuffer, mimeType, fileName);
 
     if (chunks.length === 0) {
       throw new ValidationError('Không thể phân đoạn văn bản từ tệp này.');
     }
 
-    // 3.2. Chuẩn hóa mã hiệu, tiêu đề và metadata vòng đời
     const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const parseNullableYear = (val: unknown): number | null => {
       if (val === undefined || val === null) return null;
@@ -839,7 +1234,6 @@ ${fullText.slice(0, 24000)}`;
               return parsed.map((item) => String(item ?? '').trim()).filter(Boolean);
             }
           } catch {
-            // bỏ qua lỗi parse, tách theo dấu phẩy
           }
         }
         return trimmed.split(',').map((s) => s.trim()).filter(Boolean);
@@ -868,100 +1262,124 @@ ${fullText.slice(0, 24000)}`;
     );
     const safeUserId = userId && uuidRegex.test(String(userId)) ? String(userId) : null;
 
-    // 3.3. Sinh vector embeddings cho từng chunk (Xử lý batch tuần tự để tránh rate limit)
-    const chunkEmbeddings: number[][] = [];
-    for (let i = 0; i < chunks.length; i++) {
-      const embedding = await this.generateEmbeddings(chunks[i]);
-      chunkEmbeddings.push(embedding);
-    }
+    const embeddedResults = await this.generateEmbeddingsBatch(chunks, 4);
+    const chunkEmbeddings = embeddedResults.map((item) => item.embedding);
+    const degradedChunksCount = embeddedResults.filter((item) => item.usedFallback).length;
+    const vectorStatus: 'Ready' | 'Degraded' = degradedChunksCount > 0 ? 'Degraded' : 'Ready';
+    const contentHash = this.computeContentHash(fullText);
 
-    // 3.4. Lưu hoặc Cập nhật bảng rag_legal_documents
-    const docUpsertQuery = `
-      INSERT INTO rag_legal_documents (
-        code, 
-        title, 
-        category, 
-        chunks_count, 
-        vector_status, 
-        full_content, 
-        created_by,
-        is_active,
-        effective_from_year,
-        effective_to_year,
-        replaced_document_codes,
-        last_embedded_at,
-        created_at,
-        updated_at
-      )
-      VALUES ($1, $2, $3, $4, 'Ready', $5, $6, $7, $8, $9, $10::text[], NOW(), NOW(), NOW())
-      ON CONFLICT (code) DO UPDATE
-      SET title = EXCLUDED.title,
-          category = EXCLUDED.category,
-          chunks_count = EXCLUDED.chunks_count,
-          vector_status = 'Ready',
-          full_content = EXCLUDED.full_content,
-          is_active = EXCLUDED.is_active,
-          effective_from_year = EXCLUDED.effective_from_year,
-          effective_to_year = EXCLUDED.effective_to_year,
-          replaced_document_codes = EXCLUDED.replaced_document_codes,
-          last_embedded_at = NOW(),
-          updated_at = NOW()
-      RETURNING id;
-    `;
-
-    const docResult = await client.query(docUpsertQuery, [
-      docCode,
-      docTitle,
-      docCategory,
-      chunks.length,
-      fullText.slice(0, 100000),
-      safeUserId,
-      isActive,
-      effectiveFromYear,
-      effectiveToYear,
-      replacedDocumentCodes,
-    ]);
-
-    const documentId = docResult.rows[0].id;
-
-    // 3.5. Xóa các chunks cũ của văn bản này (nếu là cập nhật lại)
-    await client.query('DELETE FROM rag_legal_chunks WHERE document_id = $1', [documentId]);
-
-    // 3.6. Chèn toàn bộ các chunks mới vào bảng rag_legal_chunks
-    for (let i = 0; i < chunks.length; i++) {
-      const chunkInsertQuery = `
-        INSERT INTO rag_legal_chunks (
-          document_id,
-          chunk_index,
-          content,
-          embedding,
-          created_at
-        ) VALUES ($1, $2, $3, $4, NOW());
+    const persistWrites = async (
+      client: PoolClient
+    ): Promise<{ documentId: string; deactivatedCount: number; wasUpdated: boolean; uploadCount: number }> => {
+      const docUpsertQuery = `
+        INSERT INTO rag_legal_documents (
+          code,
+          title,
+          category,
+          chunks_count,
+          vector_status,
+          full_content,
+          created_by,
+          is_active,
+          effective_from_year,
+          effective_to_year,
+          replaced_document_codes,
+          upload_count,
+          content_hash,
+          last_embedded_at,
+          created_at,
+          updated_at
+        )
+        VALUES ($1, $2, $3, $4, $11, $5, $6, $7, $8, $9, $10::text[], 1, $12, NOW(), NOW(), NOW())
+        ON CONFLICT (code) DO UPDATE
+        SET title = EXCLUDED.title,
+            category = EXCLUDED.category,
+            chunks_count = EXCLUDED.chunks_count,
+            vector_status = EXCLUDED.vector_status,
+            full_content = EXCLUDED.full_content,
+            is_active = EXCLUDED.is_active,
+            effective_from_year = EXCLUDED.effective_from_year,
+            effective_to_year = EXCLUDED.effective_to_year,
+            replaced_document_codes = EXCLUDED.replaced_document_codes,
+            upload_count = COALESCE(rag_legal_documents.upload_count, 1) + 1,
+            content_hash = EXCLUDED.content_hash,
+            last_embedded_at = NOW(),
+            updated_at = NOW()
+        RETURNING id, upload_count, (xmax = 0) AS is_new_insert;
       `;
 
-      await client.query(chunkInsertQuery, [
-        documentId,
-        i + 1,
-        chunks[i],
-        chunkEmbeddings[i],
+      const docResult = await client.query(docUpsertQuery, [
+        docCode,
+        docTitle,
+        docCategory,
+        chunks.length,
+        fullText.slice(0, 100000),
+        safeUserId,
+        isActive,
+        effectiveFromYear,
+        effectiveToYear,
+        replacedDocumentCodes,
+        vectorStatus,
+        contentHash,
       ]);
-    }
 
-    // 3.7. Chuyển các văn bản cũ Admin xác nhận thay thế sang hết hiệu lực
-    let deactivatedCount = 0;
-    const targetDeactivateIds = deactivateDocumentIds.filter((id) => id !== documentId);
-    if (targetDeactivateIds.length > 0) {
-      const endYearForOld = effectiveFromYear ? effectiveFromYear - 1 : null;
-      const deactRes = await client.query(
-        `UPDATE rag_legal_documents
-         SET is_active = false,
-             effective_to_year = COALESCE($2, effective_to_year),
-             updated_at = NOW()
-         WHERE id = ANY($1::uuid[]);`,
-        [targetDeactivateIds, endYearForOld]
-      );
-      deactivatedCount = deactRes.rowCount ?? 0;
-    }
+      const documentId = docResult.rows[0].id;
+      const wasUpdated = docResult.rows[0].is_new_insert === false;
+      const uploadCount = Number(docResult.rows[0].upload_count || 1);
+
+      await client.query('DELETE FROM rag_legal_chunks WHERE document_id = $1', [documentId]);
+
+      for (let i = 0; i < chunks.length; i++) {
+        const chunkInsertQuery = `
+          INSERT INTO rag_legal_chunks (
+            document_id,
+            chunk_index,
+            content,
+            embedding,
+            created_at
+          ) VALUES ($1, $2, $3, $4, NOW());
+        `;
+
+        await client.query(chunkInsertQuery, [
+          documentId,
+          i + 1,
+          chunks[i],
+          chunkEmbeddings[i],
+        ]);
+      }
+
+      let deactivatedCount = 0;
+      const targetDeactivateIds = deactivateDocumentIds.filter((id) => id !== documentId);
+      if (targetDeactivateIds.length > 0) {
+        const endYearForOld = effectiveFromYear ? effectiveFromYear - 1 : null;
+        const deactRes = await client.query(
+          `UPDATE rag_legal_documents
+           SET is_active = false,
+               effective_to_year = COALESCE($2, effective_to_year),
+               updated_at = NOW()
+           WHERE id = ANY($1::uuid[]);`,
+          [targetDeactivateIds, endYearForOld]
+        );
+        deactivatedCount = deactRes.rowCount ?? 0;
+      }
+
+      return { documentId, deactivatedCount, wasUpdated, uploadCount };
+    };
+
+    const dbUserContext: UserContext | undefined =
+      options.userContext ||
+      (safeUserId
+        ? { id: safeUserId, email: 'admin@thutra.local', role: 'super_admin' }
+        : undefined);
+
+    const { documentId, deactivatedCount, wasUpdated, uploadCount } = externalClient
+      ? await persistWrites(externalClient)
+      : await withUserContext(dbUserContext, persistWrites);
+
+    const warning =
+      degradedChunksCount > 0
+        ? `Có ${degradedChunksCount}/${chunks.length} phân đoạn sử dụng vector dự phòng do lỗi/quá hạn mức Gemini Embedding; văn bản được đánh dấu trạng thái Degraded.`
+        : undefined;
 
     return {
       documentId,
@@ -974,12 +1392,15 @@ ${fullText.slice(0, 24000)}`;
       isActive,
       replacedDocumentCodes,
       deactivatedCount,
+      vectorStatus,
+      degradedChunksCount,
+      uploadCount,
+      contentHash,
+      wasUpdated,
+      warning,
     };
   }
 
-  /**
-   * 4. Lấy danh sách văn bản trong kho tri thức RAG kèm số lượng chunks & vòng đời hiệu lực
-   */
   public async listDocuments(client: PoolClient): Promise<any[]> {
     const query = `
       SELECT 
@@ -987,12 +1408,17 @@ ${fullText.slice(0, 24000)}`;
         d.code,
         d.title,
         d.category,
-        COALESCE(COUNT(c.id), d.chunks_count, 0)::int AS chunks_count,
+        CASE
+          WHEN COUNT(c.id) > 0 THEN COUNT(c.id)
+          ELSE COALESCE(d.chunks_count, 0)
+        END::int AS chunks_count,
         d.vector_status,
         d.is_active,
         d.effective_from_year,
         d.effective_to_year,
         COALESCE(d.replaced_document_codes, '{}') AS replaced_document_codes,
+        COALESCE(d.upload_count, 1)::int AS upload_count,
+        d.content_hash,
         COALESCE(d.cosine_similarity_avg, 0.950)::float AS cosine_similarity_avg,
         d.last_embedded_at,
         d.created_at,
@@ -1000,16 +1426,34 @@ ${fullText.slice(0, 24000)}`;
       FROM rag_legal_documents d
       LEFT JOIN rag_legal_chunks c ON d.id = c.document_id
       GROUP BY d.id
-      ORDER BY d.created_at DESC;
+      ORDER BY COALESCE(d.last_embedded_at, d.created_at) DESC, d.updated_at DESC, d.created_at DESC;
     `;
     const res = await client.query(query);
-    return res.rows.map((row: any) => ({
-      ...row,
-      isActive: Boolean(row.is_active),
-      effectiveFromYear: row.effective_from_year !== null ? Number(row.effective_from_year) : null,
-      effectiveToYear: row.effective_to_year !== null ? Number(row.effective_to_year) : null,
-      replacedDocumentCodes: Array.isArray(row.replaced_document_codes) ? row.replaced_document_codes : [],
-    }));
+    const rows = res.rows;
+    return rows.map((row: any) => {
+      const rowTitleNorm = this.normalizeTitleForCompare(String(row.title || ''));
+      const duplicateOfCodes = rows
+        .filter((other: any) => {
+          if (other.id === row.id) return false;
+          const sameHash = Boolean(row.content_hash && other.content_hash && other.content_hash === row.content_hash);
+          const sameTitle = Boolean(
+            rowTitleNorm && this.normalizeTitleForCompare(String(other.title || '')) === rowTitleNorm
+          );
+          return sameHash || sameTitle;
+        })
+        .map((other: any) => String(other.code));
+
+      return {
+        ...row,
+        isActive: Boolean(row.is_active),
+        effectiveFromYear: row.effective_from_year !== null ? Number(row.effective_from_year) : null,
+        effectiveToYear: row.effective_to_year !== null ? Number(row.effective_to_year) : null,
+        replacedDocumentCodes: Array.isArray(row.replaced_document_codes) ? row.replaced_document_codes : [],
+        uploadCount: Number(row.upload_count || 1),
+        contentHash: row.content_hash || null,
+        duplicateOfCodes,
+      };
+    });
   }
 
   public async getDocuments(client: PoolClient): Promise<any[]> {
@@ -1180,7 +1624,7 @@ ${fullText.slice(0, 24000)}`;
       };
 
       const timeoutPromise = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('RAG search timeout (4000ms)')), 4000)
+        setTimeout(() => reject(new Error('RAG search timeout (9500ms)')), 9500)
       );
 
       return await Promise.race([searchOperation(), timeoutPromise]);

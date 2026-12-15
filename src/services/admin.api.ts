@@ -81,7 +81,13 @@ export const adminApi = {
    * GET /admin/rag/documents
    */
   async getRagDocuments(): Promise<ApiResponse<RagLegalDocumentDto[]>> {
-    return apiClient.get<RagLegalDocumentDto[]>('/admin/rag/documents');
+    return apiClient.get<RagLegalDocumentDto[]>('/admin/rag/documents', {
+      params: { _t: Date.now() },
+      headers: {
+        'Cache-Control': 'no-cache',
+        Pragma: 'no-cache',
+      },
+    });
   },
 
   /**
@@ -128,6 +134,12 @@ export const adminApi = {
   },
 };
 
+export interface RagPreviewChunkItemDto {
+  index: number;
+  wordCount: number;
+  content: string;
+}
+
 export interface RagLegalDocumentDto {
   id: string;
   code: string;
@@ -135,7 +147,7 @@ export interface RagLegalDocumentDto {
   category?: string;
   chunks_count?: number;
   chunksCount?: number;
-  vector_status?: 'Ready' | 'Indexing' | 'Error';
+  vector_status?: 'Ready' | 'Degraded' | 'Indexing' | 'Error';
   is_active?: boolean;
   isActive?: boolean;
   effective_from_year?: number | null;
@@ -144,8 +156,21 @@ export interface RagLegalDocumentDto {
   effectiveToYear?: number | null;
   replaced_document_codes?: string[];
   replacedDocumentCodes?: string[];
+  upload_count?: number;
+  uploadCount?: number;
+  content_hash?: string | null;
+  contentHash?: string | null;
+  duplicateOfCodes?: string[];
   last_embedded_at?: string;
+  updated_at?: string;
   created_at?: string;
+}
+
+export interface RagDuplicateMatchDto {
+  id: string;
+  code: string;
+  title: string;
+  matchReason: 'content' | 'title';
 }
 
 export interface RagConflictingDocumentDto {
@@ -156,14 +181,27 @@ export interface RagConflictingDocumentDto {
   isActive: boolean;
 }
 
+export interface RagTaxBracketPreviewDto {
+  bracket: number;
+  level?: number;
+  tier?: number;
+  min: number;
+  minIncome?: number;
+  max: number | null;
+  maxIncome?: number | null;
+  rate: number;
+  quickDeduction?: number;
+}
+
 export interface RagProposedSettingChangeDto {
   settingKey: string;
   label: string;
-  oldValue: number | string | null;
-  newValue: number | string;
+  oldValue: number | string | RagTaxBracketPreviewDto[] | null;
+  newValue: number | string | RagTaxBracketPreviewDto[];
   unit: string;
   citation: string;
   effectiveDate?: string | null;
+  comparisonSummary?: string;
 }
 
 export interface PreviewRagDocumentResponseDto {
@@ -178,7 +216,11 @@ export interface PreviewRagDocumentResponseDto {
   replacedDocuments: RagConflictingDocumentDto[];
   unmatchedReplacedCodes: string[];
   proposedSettingChanges: RagProposedSettingChangeDto[];
+  suggestedSettings?: RagProposedSettingChangeDto[];
   chunksCountPreview: number;
+  chunksPreview?: RagPreviewChunkItemDto[];
+  contentHash?: string;
+  duplicateMatches?: RagDuplicateMatchDto[];
   usedFallback: boolean;
 }
 

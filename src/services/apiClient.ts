@@ -39,21 +39,60 @@ export const axiosInstance: AxiosInstance = axios.create({
   },
 });
 
-// ==============================================================================
-// 1. REQUEST INTERCEPTOR: TỰ ĐỘNG GẮN BEARER TOKEN & XỬ LÝ FORMDATA
-// ==============================================================================
+export function isJwtExpired(token: string | null | undefined): boolean {
+  if (!token || typeof token !== 'string') return false;
+  const parts = token.split('.');
+  if (parts.length !== 3) return false;
+  try {
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    const decoded = JSON.parse(atob(padded)) as { exp?: unknown };
+    return typeof decoded.exp === 'number' && decoded.exp <= Date.now() / 1000;
+  } catch {
+    return false;
+  }
+}
+
+function clearSessionAndEmitUnauthorized(message: string): void {
+  storageUtil.clearAllAuthData();
+  delete axiosInstance.defaults.headers.common['Authorization'];
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('thutra:unauthorized', {
+        detail: {
+          message,
+          timestamp: new Date().toISOString(),
+        },
+      })
+    );
+  }
+}
+
 axiosInstance.interceptors.request.use(
-  (config: InternalAxiosRequestConfig): InternalAxiosRequestConfig => {
-    // 1.1. Tự động lấy Access Token từ Storage và gắn vào Header
+  (config: InternalAxiosRequestConfig): InternalAxiosRequestConfig | Promise<never> => {
     const rawToken = storageUtil.getAccessToken();
+    const requestUrl = String(config.url || '');
+    const isPublicAuthEndpoint = /\/auth\/(login|refresh|register|forgot-password|reset-password|send-otp)/.test(
+      requestUrl
+    );
+
     if (rawToken) {
       const cleanToken = rawToken.replace(/^Bearer\s+/i, '').trim();
+      if (!isPublicAuthEndpoint && isJwtExpired(cleanToken)) {
+        const rawRefresh = storageUtil.getRefreshToken();
+        const cleanRefresh = rawRefresh ? rawRefresh.replace(/^Bearer\s+/i, '').trim() : '';
+        if (!cleanRefresh || isJwtExpired(cleanRefresh)) {
+          const expiredMsg = 'Phiên làm việc đã hết hạn. Vui lòng đăng nhập lại.';
+          clearSessionAndEmitUnauthorized(expiredMsg);
+          return Promise.reject(
+            new ApiClientError(expiredMsg, 401, ApiErrorCode.UNAUTHORIZED)
+          );
+        }
+      }
       config.headers.set('Authorization', `Bearer ${cleanToken}`);
       config.headers['Authorization'] = `Bearer ${cleanToken}`;
     }
 
-    // 1.2. Nhận diện truyền tải tệp tin Multipart FormData
-    // Khi gửi FormData, phải xóa Content-Type mặc định để trình duyệt tự tính toán boundary multipart
     if (config.data instanceof FormData) {
       config.headers.delete('Content-Type');
     }
@@ -147,35 +186,15 @@ axiosInstance.interceptors.response.use(
             }
           } catch (refreshErr) {
             processRefreshQueue(refreshErr, null);
-            storageUtil.clearAllAuthData();
-
-            if (typeof window !== 'undefined') {
-              window.dispatchEvent(
-                new CustomEvent('thutra:unauthorized', {
-                  detail: {
-                    message: 'Phiên làm việc đã hết hạn. Vui lòng đăng nhập lại.',
-                    timestamp: new Date().toISOString(),
-                  },
-                })
-              );
-            }
+            clearSessionAndEmitUnauthorized('Phiên làm việc đã hết hạn. Vui lòng đăng nhập lại.');
             return Promise.reject(ApiClientError.fromError(refreshErr));
           } finally {
             isRefreshingToken = false;
           }
         } else {
-          // Không có refresh token trong storage
-          storageUtil.clearAllAuthData();
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(
-              new CustomEvent('thutra:unauthorized', {
-                detail: {
-                  message: errorPayload?.message || 'Phiên làm việc đã hết hạn. Vui lòng đăng nhập lại.',
-                  timestamp: new Date().toISOString(),
-                },
-              })
-            );
-          }
+          clearSessionAndEmitUnauthorized(
+            errorPayload?.message || 'Phiên làm việc đã hết hạn. Vui lòng đăng nhập lại.'
+          );
         }
       }
 

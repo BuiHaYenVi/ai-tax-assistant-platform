@@ -58,6 +58,7 @@ export class AuditService {
         maxPensionYearly: publicSettings.maxVoluntaryPensionYearly,
         exemptionThreshold: publicSettings.exemptionThreshold,
         baseSalary: publicSettings.baseSalary,
+        regionalMinWageZone1: publicSettings.regionalMinWageZone1 ?? 4960000,
         maxInsuranceBaseMultiplier: publicSettings.maxInsuranceBaseMultiplier,
         totalInsuranceRate,
         socialInsuranceRate: socialRate,
@@ -94,12 +95,15 @@ export class AuditService {
       ? dto.dependentMonthsTotal 
       : ((dto.dependentsCount || 0) * 12);
 
-    // 1. Nếu có profileId và client, truy xuất dữ liệu gốc của hồ sơ từ Database
+    let resolvedTaxYear: number | undefined = dto.taxYear;
     if (dto.profileId && client) {
       try {
         const profileData = await auditRepository.getTaxProfileFullData(client, dto.profileId);
         if (profileData && profileData.profile) {
           const { profile, incomeSources, dependents } = profileData;
+          if (resolvedTaxYear === undefined && profile.tax_year) {
+            resolvedTaxYear = Number(profile.tax_year);
+          }
           let dbGross = 0;
           let dbTaxWithheld = 0;
           let dbInsurance = 0;
@@ -164,7 +168,8 @@ export class AuditService {
     const extraPension = Math.max(0, Number(dto.additionalPension || 0));
     voluntaryPension += extraPension;
 
-    const config = await this.loadActiveTaxConfig(client);
+    const baseConfig = await this.loadActiveTaxConfig(client);
+    const config = TaxCalculatorEngine.resolveConfigForTaxYear(baseConfig, resolvedTaxYear);
 
     return TaxCalculatorEngine.calculate({
       grossIncome,
@@ -238,7 +243,9 @@ export class AuditService {
     const charityDeduction = Number(profile.charity_deduction_amount || 0);
     const voluntaryPensionDeduction = Number(profile.voluntary_pension_deduction || 0);
 
-    const config = await this.loadActiveTaxConfig(client);
+    const profileTaxYear = Number(profile.tax_year);
+    const baseConfig = await this.loadActiveTaxConfig(client);
+    const config = TaxCalculatorEngine.resolveConfigForTaxYear(baseConfig, profileTaxYear);
 
     const calculation = TaxCalculatorEngine.calculate({
       grossIncome: totalGrossIncome,
@@ -251,7 +258,6 @@ export class AuditService {
       config,
     });
 
-    // 5. Chuẩn bị Ngữ cảnh Thẩm tra (AuditContext)
     const context: AuditContext = {
       userId: user.id,
       profile: {
@@ -259,7 +265,7 @@ export class AuditService {
         userId: profile.user_id,
         fullName: profile.user_full_name || null,
         userMst: profile.user_mst || null,
-        taxYear: Number(profile.tax_year),
+        taxYear: profileTaxYear,
         periodTitle: profile.period_title || `Quyết toán thuế TNCN năm ${profile.tax_year}`,
         taxDepartmentCode: profile.tax_department_code || '',
         taxDepartmentName: profile.tax_department_name || '',
@@ -289,24 +295,26 @@ export class AuditService {
         mst: d.mst || null,
         hasMst: Boolean(d.has_mst),
         monthsApplied: Number(d.months_applied || 0),
-        monthlyDeduction: Number(d.monthly_deduction || config?.dependentMonthly || 4400000),
+        monthlyDeduction: Number(d.monthly_deduction || config.dependentMonthly || 6200000),
         totalDeduction: Number(d.total_deduction || 0),
         isValidCqt: Boolean(d.is_valid_cqt),
         proofDocumentId: d.proof_document_id || null,
       })),
       calculation,
       systemConfig: {
-        personalMonthly: config?.personalMonthly ?? 11000000,
-        dependentMonthly: config?.dependentMonthly ?? 4400000,
-        maxPensionYearly: config?.maxPensionYearly ?? 12000000,
-        exemptionThreshold: config?.exemptionThreshold ?? 50000,
-        withholdingThreshold: config?.withholdingThreshold ?? 2000000,
-        withholdingFlatRate: config?.withholdingFlatRate ?? 10.0,
-        baseSalary: config?.baseSalary ?? 2340000,
-        maxInsuranceBaseMultiplier: config?.maxInsuranceBaseMultiplier ?? 20,
-        socialInsuranceRate: config?.socialInsuranceRate ?? 8.0,
-        healthInsuranceRate: config?.healthInsuranceRate ?? 1.5,
-        unemploymentInsuranceRate: config?.unemploymentInsuranceRate ?? 1.0,
+        personalMonthly: config.personalMonthly ?? 15500000,
+        dependentMonthly: config.dependentMonthly ?? 6200000,
+        maxPensionYearly: config.maxPensionYearly ?? 12000000,
+        exemptionThreshold: config.exemptionThreshold ?? 50000,
+        withholdingThreshold: config.withholdingThreshold ?? 5000000,
+        withholdingFlatRate: config.withholdingFlatRate ?? 10.0,
+        baseSalary: config.baseSalary ?? 2530000,
+        regionalMinWageZone1: config.regionalMinWageZone1 ?? 4960000,
+        maxInsuranceBaseMultiplier: config.maxInsuranceBaseMultiplier ?? 20,
+        socialInsuranceRate: config.socialInsuranceRate ?? 8.0,
+        healthInsuranceRate: config.healthInsuranceRate ?? 1.5,
+        unemploymentInsuranceRate: config.unemploymentInsuranceRate ?? 1.0,
+        taxBrackets: config.taxBrackets,
       },
     };
 

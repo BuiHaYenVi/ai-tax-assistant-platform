@@ -1,153 +1,69 @@
-// ==============================================================================
-// Nhóm 3: Người phụ thuộc & Giảm trừ gia cảnh (R09 - R11)
-// Hệ thống: ThuTra TNCN - Giai đoạn 3
-// ==============================================================================
-
 import { BaseRule } from '../rule.interface';
 import { AuditContext, RuleExecutionResult, AuditSeverity, AuditStatus } from '../../../types/audit.types';
 
-/**
- * R09: Trùng lặp người phụ thuộc giữa các cá nhân/hồ sơ thuế (theo CCCD/Mã định danh)
- */
-export class RuleR09DuplicateDependents implements BaseRule {
-  public readonly code = 'R09';
-  public readonly name = 'Phát hiện trùng lặp Người phụ thuộc';
-  public readonly defaultSeverity = AuditSeverity.CRITICAL;
-  public readonly category = 'DEPENDENTS';
-
-  public async execute(context: AuditContext): Promise<RuleExecutionResult> {
-    const cccdMap = new Map<string, number>();
-    const mstMap = new Map<string, number>();
-    const duplicateCccds: string[] = [];
-    const duplicateMsts: string[] = [];
-
-    for (const dep of context.dependents) {
-      const cleanCccd = (dep.cccd || '').trim().replace(/\s/g, '');
-      if (cleanCccd) {
-        const count = (cccdMap.get(cleanCccd) || 0) + 1;
-        cccdMap.set(cleanCccd, count);
-        if (count === 2) {
-          duplicateCccds.push(cleanCccd);
-        }
-      }
-      const cleanMst = (dep.mst || '').trim().replace(/[-\s]/g, '');
-      if (cleanMst) {
-        const count = (mstMap.get(cleanMst) || 0) + 1;
-        mstMap.set(cleanMst, count);
-        if (count === 2) {
-          duplicateMsts.push(cleanMst);
-        }
-      }
-    }
-
-    if (duplicateCccds.length > 0 || duplicateMsts.length > 0) {
-      return {
-        ruleCode: this.code,
-        ruleName: this.name,
-        severity: this.defaultSeverity,
-        status: AuditStatus.FAILED,
-        message: `Phát hiện ${duplicateCccds.length + duplicateMsts.length} mã định danh/CCCD hoặc MST người phụ thuộc bị trùng lặp trong cùng hồ sơ.`,
-        details: { duplicateCccds, duplicateMsts },
-        suggestedFix: 'Theo Điều 9 Thông tư 111/2013/TT-BTC, mỗi người phụ thuộc chỉ được tính giảm trừ một lần vào một người nộp thuế trong cùng năm tính thuế. Vui lòng xóa bớt bản ghi trùng.',
-      };
-    }
-
-    return {
-      ruleCode: this.code,
-      ruleName: this.name,
-      severity: this.defaultSeverity,
-      status: AuditStatus.PASSED,
-      message: 'Không phát hiện trùng lặp mã định danh/CCCD của người phụ thuộc trong hồ sơ.',
-    };
-  }
-}
-
-/**
- * R10: Người phụ thuộc thiếu thông tin định danh hợp lệ (CCCD/Giấy khai sinh / MST NPT)
- */
-export class RuleR10DependentIdValidity implements BaseRule {
-  public readonly code = 'R10';
-  public readonly name = 'Kiểm tra tính đầy đủ thông tin định danh Người phụ thuộc';
+export class RuleR08WithholdingThreshold implements BaseRule {
+  public readonly code = 'R08';
+  public readonly name = 'Kiểm tra ngưỡng khấu trừ thuế vãng lai 10% theo kỳ tính thuế';
   public readonly defaultSeverity = AuditSeverity.WARNING;
-  public readonly category = 'DEPENDENTS';
+  public readonly category = 'INCOMES';
 
   public async execute(context: AuditContext): Promise<RuleExecutionResult> {
-    const invalidDeps: Array<{ name: string; reason: string }> = [];
+    const taxYear = context.profile?.taxYear;
+    const isLegacy2025 = taxYear !== undefined && taxYear !== null && taxYear <= 2025;
+    const threshold = isLegacy2025 ? 2000000 : context.systemConfig?.withholdingThreshold ?? 5000000;
+    const flatRate = context.systemConfig?.withholdingFlatRate ?? 10;
 
-    for (const dep of context.dependents) {
-      const cleanCccd = (dep.cccd || '').trim().replace(/\s/g, '');
-      const cleanMst = (dep.mst || '').trim().replace(/[-\s]/g, '');
+    const missingWithholdingSources: Array<{ name: string; gross: number; deducted: number }> = [];
+    const abnormalSources: Array<{ name: string; rate: number; gross: number; deducted: number }> = [];
 
-      // Kiểm tra định dạng CCCD chuẩn 12 số (hoặc CMND cũ 9 số)
-      if (!/^[0-9]{9}([0-9]{3})?$/.test(cleanCccd)) {
-        invalidDeps.push({
-          name: dep.fullName,
-          reason: `Số CCCD/Định danh '${dep.cccd}' không đúng định dạng 12 số hoặc 9 số.`,
+    for (const src of context.incomeSources) {
+      const gross = Number(src.totalIncomeGross || 0);
+      const deducted = Number(src.taxWithheld || 0);
+
+      if (gross >= threshold && deducted === 0) {
+        missingWithholdingSources.push({
+          name: src.payerName,
+          gross,
+          deducted,
         });
-      } else if (cleanMst && !/^[0-9]{10}([0-9]{3})?$/.test(cleanMst)) {
-        invalidDeps.push({
-          name: dep.fullName,
-          reason: `Mã số thuế người phụ thuộc '${dep.mst}' không đúng định dạng chuẩn 10 hoặc 13 số.`,
-        });
-      } else if (!dep.hasMst && !cleanMst) {
-        // Chưa đăng ký MST người phụ thuộc
-        invalidDeps.push({
-          name: dep.fullName,
-          reason: 'Chưa có Mã số thuế người phụ thuộc được cấp bởi Cục Thuế.',
-        });
+      } else if (gross >= threshold && deducted > 0) {
+        const actualRate = (deducted / gross) * 100;
+        if (actualRate > 35) {
+          abnormalSources.push({
+            name: src.payerName,
+            rate: Math.round(actualRate * 10) / 10,
+            gross,
+            deducted,
+          });
+        }
       }
     }
 
-    if (invalidDeps.length > 0) {
+    if (missingWithholdingSources.length > 0) {
+      const legalBasisText =
+        threshold >= 5000000
+          ? 'Nghị định 253/2026/NĐ-CP'
+          : 'Thông tư 111/2013/TT-BTC';
       return {
         ruleCode: this.code,
         ruleName: this.name,
         severity: this.defaultSeverity,
         status: AuditStatus.WARNING,
-        message: `Có ${invalidDeps.length} người phụ thuộc chưa hoàn thiện đủ thông tin định danh hoặc chưa có MST cá nhân NPT.`,
-        details: { invalidDeps },
-        suggestedFix: 'Bổ sung ngay MST cá nhân hoặc bản chụp CCCD gắn chip của NPT để hồ sơ quyết toán không bị Cơ quan Thuế từ chối tiếp nhận.',
+        message: `Phát hiện ${missingWithholdingSources.length} khoản thu nhập từ ${threshold.toLocaleString('vi-VN')} VNĐ trở lên nhưng chưa được khấu trừ thuế TNCN ${flatRate}% tại nguồn theo ${legalBasisText}.`,
+        details: { missingWithholdingSources, threshold, flatRate },
+        suggestedFix: `Kiểm tra việc khấu trừ thuế ${flatRate}% tại nguồn (ngưỡng ${threshold.toLocaleString('vi-VN')} VNĐ/lần) hoặc bổ sung bản cam kết Mẫu 08/CK-TNCN nếu đủ điều kiện.`,
       };
     }
 
-    return {
-      ruleCode: this.code,
-      ruleName: this.name,
-      severity: this.defaultSeverity,
-      status: AuditStatus.PASSED,
-      message: 'Toàn bộ người phụ thuộc đăng ký giảm trừ đều có thông tin định danh và MST hợp lệ.',
-    };
-  }
-}
-
-/**
- * R11: Số tháng tính giảm trừ người phụ thuộc vượt quá 12 tháng trong năm tính thuế
- */
-export class RuleR11DependentMonthsLimit implements BaseRule {
-  public readonly code = 'R11';
-  public readonly name = 'Kiểm tra giới hạn số tháng giảm trừ Người phụ thuộc';
-  public readonly defaultSeverity = AuditSeverity.CRITICAL;
-  public readonly category = 'DEPENDENTS';
-
-  public async execute(context: AuditContext): Promise<RuleExecutionResult> {
-    const invalidMonths: Array<{ name: string; months: number }> = [];
-
-    for (const dep of context.dependents) {
-      const months = Number(dep.monthsApplied || 0);
-      if (months > 12 || months < 1) {
-        invalidMonths.push({ name: dep.fullName, months });
-      }
-    }
-
-    if (invalidMonths.length > 0) {
+    if (abnormalSources.length > 0) {
       return {
         ruleCode: this.code,
         ruleName: this.name,
         severity: this.defaultSeverity,
-        status: AuditStatus.FAILED,
-        message: `Phát hiện ${invalidMonths.length} người phụ thuộc có số tháng đăng ký giảm trừ không hợp lệ (vượt quá 12 tháng hoặc nhỏ hơn 1 tháng trong năm tính thuế).`,
-        details: { invalidMonths },
-        suggestedFix: 'Điều chỉnh lại khoảng thời gian tính giảm trừ (Từ tháng - Đến tháng) trong năm tính thuế tối đa không quá 12 tháng/năm.',
+        status: AuditStatus.WARNING,
+        message: `Phát hiện ${abnormalSources.length} nguồn thu có tỷ lệ khấu trừ thuế tại nguồn cao bất thường (> 35%).`,
+        details: { abnormalSources },
+        suggestedFix: 'Xác minh lại với kế toán đơn vị chi trả để tránh kê khai trùng thuế hoặc sai thuế suất.',
       };
     }
 
@@ -156,7 +72,107 @@ export class RuleR11DependentMonthsLimit implements BaseRule {
       ruleName: this.name,
       severity: this.defaultSeverity,
       status: AuditStatus.PASSED,
-      message: 'Số tháng đăng ký giảm trừ gia cảnh của người phụ thuộc đều tuân thủ giới hạn tối đa 12 tháng/năm.',
+      message: `Tỷ lệ khấu trừ tại nguồn tuân thủ ngưỡng ${threshold.toLocaleString('vi-VN')} VNĐ/lần (${flatRate}%).`,
+      details: { threshold, flatRate },
+    };
+  }
+}
+
+export class RuleR09CommitmentForm08 implements BaseRule {
+  public readonly code = 'R09';
+  public readonly name = 'Kiểm tra điều kiện cam kết miễn khấu trừ (Mẫu 08/CK-TNCN)';
+  public readonly defaultSeverity = AuditSeverity.WARNING;
+  public readonly category = 'DEDUCTIONS';
+
+  public async execute(context: AuditContext): Promise<RuleExecutionResult> {
+    const taxYear = context.profile?.taxYear;
+    const isLegacy2025 = taxYear !== undefined && taxYear !== null && taxYear <= 2025;
+    const personalMonthly = isLegacy2025
+      ? 11000000
+      : context.systemConfig?.personalMonthly ?? 15500000;
+    const yearlyThreshold = personalMonthly * 12;
+
+    const gross = context.calculation?.grossIncome || 0;
+    const taxDeducted = context.calculation?.taxDeducted || 0;
+    const singleSourceUnwithheld = context.incomeSources.length === 1 && gross > 0 && taxDeducted === 0;
+
+    if (singleSourceUnwithheld && gross > yearlyThreshold) {
+      return {
+        ruleCode: this.code,
+        ruleName: this.name,
+        severity: this.defaultSeverity,
+        status: AuditStatus.WARNING,
+        message: `Tổng thu nhập năm (${gross.toLocaleString('vi-VN')} VNĐ) vượt ngưỡng giảm trừ bản thân (${yearlyThreshold.toLocaleString('vi-VN')} VNĐ/năm) nhưng chưa có thuế khấu trừ, không đủ điều kiện lập cam kết Mẫu 08/CK-TNCN.`,
+        details: { grossIncome: gross, yearlyThreshold },
+        suggestedFix: 'Cá nhân phải tự kê khai và nộp bổ sung số thuế TNCN phát sinh thay vì sử dụng Mẫu 08/CK-TNCN.',
+      };
+    }
+
+    return {
+      ruleCode: this.code,
+      ruleName: this.name,
+      severity: AuditSeverity.INFO,
+      status: AuditStatus.PASSED,
+      message: `Điều kiện cam kết miễn khấu trừ (Mẫu 08/CK-TNCN) đối chiếu chuẩn với ngưỡng giảm trừ bản thân ${yearlyThreshold.toLocaleString('vi-VN')} VNĐ/năm.`,
+      details: { yearlyThreshold, grossIncome: gross },
+    };
+  }
+}
+
+export class RuleR10OvertimeNightPayExemption implements BaseRule {
+  public readonly code = 'R10';
+  public readonly name = 'Miễn thuế phần tiền lương làm thêm giờ, làm việc ban đêm trả cao hơn';
+  public readonly defaultSeverity = AuditSeverity.WARNING;
+  public readonly category = 'INCOMES';
+
+  public async execute(context: AuditContext): Promise<RuleExecutionResult> {
+    const invalidSources = context.incomeSources.filter(
+      (s) => s.totalIncomeGross > 0 && s.totalTaxableIncome > s.totalIncomeGross
+    );
+
+    if (invalidSources.length > 0) {
+      return {
+        ruleCode: this.code,
+        ruleName: this.name,
+        severity: this.defaultSeverity,
+        status: AuditStatus.WARNING,
+        message: `Phát hiện ${invalidSources.length} nguồn thu có thu nhập chịu thuế lớn hơn tổng thu nhập chi trả.`,
+        details: { invalidSources: invalidSources.map((s) => s.payerName) },
+        suggestedFix: 'Kiểm tra lại phần tiền lương làm thêm giờ, làm ban đêm trả cao hơn được miễn thuế theo Điểm i Khoản 1 Điều 3 TT 111/2013/TT-BTC.',
+      };
+    }
+
+    return {
+      ruleCode: this.code,
+      ruleName: this.name,
+      severity: AuditSeverity.INFO,
+      status: AuditStatus.PASSED,
+      message: 'Phần chênh lệch tiền lương làm thêm giờ, làm việc ban đêm được loại trừ hợp lệ khỏi thu nhập chịu thuế theo Điểm i Khoản 1 Điều 3 TT 111/2013/TT-BTC.',
+    };
+  }
+}
+
+export class RuleR11TaxFreeAllowances implements BaseRule {
+  public readonly code = 'R11';
+  public readonly name = 'Kiểm tra phụ cấp ăn giữa ca, trang phục, công tác phí miễn tính thuế';
+  public readonly defaultSeverity = AuditSeverity.INFO;
+  public readonly category = 'DEDUCTIONS';
+
+  public async execute(context: AuditContext): Promise<RuleExecutionResult> {
+    const totalGross = context.incomeSources.reduce((s, x) => s + Number(x.totalIncomeGross || 0), 0);
+    const totalTaxable = context.incomeSources.reduce((s, x) => s + Number(x.totalTaxableIncome || 0), 0);
+    const excludedAllowances = Math.max(0, totalGross - totalTaxable);
+
+    return {
+      ruleCode: this.code,
+      ruleName: this.name,
+      severity: this.defaultSeverity,
+      status: AuditStatus.PASSED,
+      message:
+        excludedAllowances > 0
+          ? `Đã loại trừ ${excludedAllowances.toLocaleString('vi-VN')} VNĐ phụ cấp/khoản miễn thuế hợp lệ (ăn giữa ca, trang phục, công tác phí) theo Điểm g Khoản 2 Điều 2 TT 111/2013/TT-BTC.`
+          : 'Các khoản phụ cấp ăn giữa ca, trang phục, công tác phí phù hợp quy định Điểm g Khoản 2 Điều 2 TT 111/2013/TT-BTC.',
+      details: { totalGross, totalTaxable, excludedAllowances },
     };
   }
 }

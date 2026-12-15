@@ -237,15 +237,14 @@ async function runTestSuite() {
       ],
     };
     const unverifiedFindings = await ruleEngine.executeAll(unverifiedContext);
-    const r03 = unverifiedFindings.find((f) => f.ruleCode === 'R03');
-    assert(r03 !== undefined && r03.status === AuditStatus.WARNING, '2.2 Kích hoạt cảnh báo R03 cho chứng từ unverified');
-    assert(ruleEngine.evaluateOverallStatus(unverifiedFindings) === AuditStatus.WARNING, '2.2 Trạng thái tổng thể là WARNING khi có R03');
+    const r14Unverified = unverifiedFindings.find((f) => f.ruleCode === 'R14');
+    assert(r14Unverified !== undefined && r14Unverified.status === AuditStatus.WARNING, '2.2 Kích hoạt cảnh báo R14 cho chứng từ unverified');
+    assert(ruleEngine.evaluateOverallStatus(unverifiedFindings) === AuditStatus.WARNING, '2.2 Trạng thái tổng thể là WARNING khi có R14');
 
-    // 2.3. Kịch bản Thuế khấu trừ lớn hơn thu nhập -> Kích hoạt R06 (CRITICAL FAILED)
     const excessiveWithholdingCalc = {
       ...calcCase2,
       grossIncome: 10000000,
-      taxDeducted: 50000000, // 50tr > 10tr thu nhập
+      taxDeducted: 50000000,
     };
     const excessiveContext: AuditContext = {
       ...cleanContext,
@@ -257,22 +256,20 @@ async function runTestSuite() {
     assert(r06?.severity === AuditSeverity.CRITICAL, '2.3 Mức độ nghiêm trọng của R06 là CRITICAL');
     assert(ruleEngine.evaluateOverallStatus(excessiveFindings) === AuditStatus.FAILED, '2.3 Trạng thái tổng thể bị FAILED do lỗi CRITICAL R06');
 
-    // 2.4. Kịch bản Giảm trừ người phụ thuộc trên 12 tháng -> Kích hoạt R11 (CRITICAL FAILED)
     const invalidDepMonthsContext: AuditContext = {
       ...cleanContext,
       dependents: [
         {
           ...cleanContext.dependents[0],
-          monthsApplied: 14, // > 12 tháng
+          monthsApplied: 14,
         },
       ],
     };
     const invalidDepMonthsFindings = await ruleEngine.executeAll(invalidDepMonthsContext);
-    const r11 = invalidDepMonthsFindings.find((f) => f.ruleCode === 'R11');
-    assert(r11 !== undefined && r11.status === AuditStatus.FAILED, '2.4 Kích hoạt vi phạm R11 khi số tháng NPT vượt quá 12 tháng');
-    assert(r11?.severity === AuditSeverity.CRITICAL, '2.4 Mức độ nghiêm trọng của R11 là CRITICAL');
+    const r02 = invalidDepMonthsFindings.find((f) => f.ruleCode === 'R02');
+    assert(r02 !== undefined && r02.status === AuditStatus.FAILED, '2.4 Kích hoạt vi phạm R02 khi số tháng NPT vượt quá 12 tháng');
+    assert(r02?.severity === AuditSeverity.CRITICAL, '2.4 Mức độ nghiêm trọng của R02 là CRITICAL');
 
-    // 2.5. Kịch bản Người phụ thuộc trùng lặp số định danh/CCCD -> Kích hoạt R09 (CRITICAL FAILED)
     const duplicateDepContext: AuditContext = {
       ...cleanContext,
       dependents: [
@@ -281,7 +278,7 @@ async function runTestSuite() {
           id: 'dep-2',
           fullName: 'Nguyễn Văn Con Trùng',
           relationType: 'con',
-          cccd: '001200012345', // Trùng CCCD với dep-1
+          cccd: '001200012345',
           mst: null,
           hasMst: false,
           monthsApplied: 6,
@@ -293,9 +290,9 @@ async function runTestSuite() {
       ],
     };
     const duplicateDepFindings = await ruleEngine.executeAll(duplicateDepContext);
-    const r09 = duplicateDepFindings.find((f) => f.ruleCode === 'R09');
-    assert(r09 !== undefined && r09.status === AuditStatus.FAILED, '2.5 Kích hoạt vi phạm R09 khi trùng lặp CCCD người phụ thuộc');
-    assert(r09?.severity === AuditSeverity.CRITICAL, '2.5 Mức độ nghiêm trọng của R09 là CRITICAL');
+    const r03 = duplicateDepFindings.find((f) => f.ruleCode === 'R03');
+    assert(r03 !== undefined && r03.status === AuditStatus.FAILED, '2.5 Kích hoạt vi phạm R03 khi trùng lặp CCCD người phụ thuộc');
+    assert(r03?.severity === AuditSeverity.CRITICAL, '2.5 Mức độ nghiêm trọng của R03 là CRITICAL');
 
     console.log('');
 

@@ -229,43 +229,92 @@ export class SettingRepository {
     }
   }
 
-  /**
-   * Đồng bộ dữ liệu sang bảng quan hệ progressive_tax_brackets (Loại bỏ triệt để Dual Source Conflict)
-   */
   public async syncProgressiveTaxBracketsTable(
     client: PoolClient,
     brackets: any[]
   ): Promise<void> {
-    if (!client || typeof client.query !== 'function' || !Array.isArray(brackets)) return;
-    for (const b of brackets) {
-      const bracketLevel = Number(b.bracket);
-      const min = Number(b.min || 0);
-      const max = b.max !== null && b.max !== undefined && b.max !== '' ? Number(b.max) : null;
-      const rate = Number(
-        b.rate !== undefined && b.rate !== null && b.rate !== ''
-          ? b.rate
-          : b.taxRate !== undefined && b.taxRate !== null && b.taxRate !== ''
-          ? b.taxRate
-          : 0
-      );
-      const yearlyMin = min * 12;
-      const yearlyMax = max !== null ? max * 12 : null;
+    if (!client || typeof client.query !== 'function' || !Array.isArray(brackets) || brackets.length === 0) {
+      return;
+    }
 
-      try {
+    const sorted = [...brackets]
+      .map((b: any, idx: number) => ({
+        bracketLevel: Number(b.bracket ?? b.level ?? b.tier ?? b.bracketLevel ?? idx + 1),
+        min: Number(b.min ?? b.minIncome ?? b.monthlyMin ?? b.monthly_min ?? 0),
+        max:
+          b.max !== null && b.max !== undefined && b.max !== ''
+            ? Number(b.max)
+            : b.maxIncome !== null && b.maxIncome !== undefined && b.maxIncome !== ''
+            ? Number(b.maxIncome)
+            : b.monthlyMax !== null && b.monthlyMax !== undefined && b.monthlyMax !== ''
+            ? Number(b.monthlyMax)
+            : null,
+        rate: Number(b.rate ?? b.taxRate ?? b.tax_rate ?? 0),
+        providedSub:
+          b.quickDeduction !== undefined && b.quickDeduction !== null && b.quickDeduction !== ''
+            ? Number(b.quickDeduction)
+            : b.subtractionAmount !== undefined && b.subtractionAmount !== null && b.subtractionAmount !== ''
+            ? Number(b.subtractionAmount)
+            : null,
+      }))
+      .sort((a, b) => a.bracketLevel - b.bracketLevel);
+
+    const activeLevels: number[] = [];
+    let prevSub = 0;
+    let prevRate = 0;
+
+    for (let idx = 0; idx < sorted.length; idx++) {
+      const item = sorted[idx];
+      const subtractionAmount =
+        idx === 0 ? 0 : prevSub + Math.round((item.min * (item.rate - prevRate)) / 100);
+      prevSub = subtractionAmount;
+      prevRate = item.rate;
+
+      const yearlyMin = item.min * 12;
+      const yearlyMax = item.max !== null ? item.max * 12 : null;
+      const quickCalcFormula =
+        subtractionAmount > 0
+          ? `TNTT x ${item.rate}% - ${subtractionAmount.toLocaleString('vi-VN')}đ`
+          : `TNTT x ${item.rate}%`;
+
+      if (item.bracketLevel >= 1 && item.bracketLevel <= 7) {
+        activeLevels.push(item.bracketLevel);
         await client.query(
-          `UPDATE progressive_tax_brackets 
-           SET 
-             monthly_min = $1, 
-             monthly_max = $2, 
-             yearly_min = $3, 
-             yearly_max = $4, 
-             tax_rate = $5
-           WHERE bracket_level = $6`,
-          [min, max, yearlyMin, yearlyMax, rate, bracketLevel]
+          `INSERT INTO progressive_tax_brackets (
+             bracket_level, monthly_min, monthly_max, yearly_min, yearly_max, tax_rate, subtraction_amount, quick_calc_formula, is_active
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, true)
+           ON CONFLICT (bracket_level)
+           DO UPDATE SET
+             monthly_min = EXCLUDED.monthly_min,
+             monthly_max = EXCLUDED.monthly_max,
+             yearly_min = EXCLUDED.yearly_min,
+             yearly_max = EXCLUDED.yearly_max,
+             tax_rate = EXCLUDED.tax_rate,
+             subtraction_amount = EXCLUDED.subtraction_amount,
+             quick_calc_formula = EXCLUDED.quick_calc_formula,
+             is_active = true`,
+          [
+            item.bracketLevel,
+            item.min,
+            item.max,
+            yearlyMin,
+            yearlyMax,
+            item.rate,
+            subtractionAmount,
+            quickCalcFormula.slice(0, 100),
+          ]
         );
-      } catch (err) {
-        console.warn(`[SettingRepository] Không thể đồng bộ bảng progressive_tax_brackets bậc ${bracketLevel}:`, err);
       }
+    }
+
+    if (activeLevels.length > 0) {
+      await client.query(
+        `UPDATE progressive_tax_brackets
+         SET is_active = false
+         WHERE NOT (bracket_level = ANY($1::smallint[]))`,
+        [activeLevels]
+      );
     }
   }
 }

@@ -27,10 +27,8 @@ export class SettingService {
    * Lấy cấu hình tham số thuế công khai và bảng kê 7 bậc lũy tiến (Public Route)
    */
   public async getPublicSettings(client: PoolClient): Promise<PublicSettingsResponseDto> {
-    const [settingsList, taxBrackets] = await Promise.all([
-      settingRepository.getActiveSettings(client),
-      settingRepository.getActiveTaxBrackets(client),
-    ]);
+    const settingsList = await settingRepository.getActiveSettings(client);
+    const taxBrackets = await settingRepository.getActiveTaxBrackets(client);
 
     // Tạo Map để tra cứu nhanh theo setting_key
     const settingsMap = new Map<string, number>();
@@ -57,29 +55,42 @@ export class SettingService {
         const rawJson = bracketsSetting.json_value;
         const parsed = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
         if (Array.isArray(parsed) && parsed.length > 0) {
-          dynamicTaxBrackets = parsed.map((item: any, idx: number) => ({
-            bracket: Number(item.bracket || idx + 1),
-            min: Number(item.min || 0),
-            max: item.max !== null && item.max !== undefined && item.max !== '' ? Number(item.max) : null,
-            rate: Number(
-              item.rate !== undefined && item.rate !== null && item.rate !== ''
-                ? item.rate
-                : item.taxRate !== undefined && item.taxRate !== null && item.taxRate !== ''
-                ? item.taxRate
-                : item.tax_rate !== undefined && item.tax_rate !== null && item.tax_rate !== ''
-                ? item.tax_rate
-                : 0
-            ),
-          }));
+          dynamicTaxBrackets = parsed
+            .map((item: any, idx: number) => ({
+              bracket: Number(item.bracket ?? item.level ?? item.tier ?? item.bracketLevel ?? idx + 1),
+              min: Number(item.min ?? item.minIncome ?? item.monthlyMin ?? item.monthly_min ?? 0),
+              max:
+                item.max !== null && item.max !== undefined && item.max !== ''
+                  ? Number(item.max)
+                  : item.maxIncome !== null && item.maxIncome !== undefined && item.maxIncome !== ''
+                  ? Number(item.maxIncome)
+                  : item.monthlyMax !== null && item.monthlyMax !== undefined && item.monthlyMax !== ''
+                  ? Number(item.monthlyMax)
+                  : null,
+              rate: Number(item.rate ?? item.taxRate ?? item.tax_rate ?? 0),
+            }))
+            .sort((a, b) => a.bracket - b.bracket);
         }
       } catch (err: unknown) {
         console.warn('[SettingService] Lỗi parse json_value progressive_tax_brackets:', err);
       }
+    } else if (taxBrackets.length > 0) {
+      dynamicTaxBrackets = taxBrackets.map((tb) => ({
+        bracket: tb.bracketLevel,
+        min: tb.monthlyMin,
+        max: tb.monthlyMax,
+        rate: tb.taxRate,
+      }));
     }
 
-    // Đồng bộ trường taxBrackets với dynamicTaxBrackets để loại bỏ hoàn toàn Dual Source Conflict
-    const synchronizedTaxBrackets: TaxBracketDto[] = dynamicTaxBrackets.map((item) => {
+    let runningSub = 0;
+    let runningRate = 0;
+    const synchronizedTaxBrackets: TaxBracketDto[] = dynamicTaxBrackets.map((item, idx) => {
       const existing = taxBrackets.find((tb) => tb.bracketLevel === item.bracket);
+      const computedSub =
+        idx === 0 ? 0 : runningSub + Math.round((item.min * (item.rate - runningRate)) / 100);
+      runningSub = computedSub;
+      runningRate = item.rate;
       return {
         bracketLevel: item.bracket,
         monthlyMin: item.min,
@@ -87,8 +98,12 @@ export class SettingService {
         yearlyMin: item.min * 12,
         yearlyMax: item.max !== null ? item.max * 12 : null,
         taxRate: item.rate,
-        subtractionAmount: existing ? existing.subtractionAmount : 0,
-        quickCalcFormula: existing ? existing.quickCalcFormula : `TNTT x ${item.rate}%`,
+        subtractionAmount: existing ? existing.subtractionAmount : computedSub,
+        quickCalcFormula: existing
+          ? existing.quickCalcFormula
+          : computedSub > 0
+          ? `TNTT x ${item.rate}% - ${computedSub.toLocaleString('vi-VN')}đ`
+          : `TNTT x ${item.rate}%`,
         isActive: true,
       };
     });
@@ -127,11 +142,12 @@ export class SettingService {
     const latePaymentDailyRate = Number(settingsMap.get('late_payment_daily_rate') ?? 0.03);
 
     return {
-      personalDeductionMonthly: settingsMap.get('personal_deduction_monthly') ?? 11000000,
-      personalDeductionYearly: settingsMap.get('personal_deduction_yearly') ?? 132000000,
-      dependentDeductionMonthly: settingsMap.get('dependent_deduction_monthly') ?? 4400000,
-      dependentDeductionYearly: settingsMap.get('dependent_deduction_yearly') ?? 52800000,
-      baseSalary: settingsMap.get('base_salary') ?? 2340000,
+      personalDeductionMonthly: settingsMap.get('personal_deduction_monthly') ?? 15500000,
+      personalDeductionYearly: settingsMap.get('personal_deduction_yearly') ?? 186000000,
+      dependentDeductionMonthly: settingsMap.get('dependent_deduction_monthly') ?? 6200000,
+      dependentDeductionYearly: settingsMap.get('dependent_deduction_yearly') ?? 74400000,
+      baseSalary: settingsMap.get('base_salary') ?? 2530000,
+      regionalMinWageZone1: settingsMap.get('regional_min_wage_zone1') ?? 4960000,
       maxInsuranceBaseMultiplier: settingsMap.get('max_insurance_base_multiplier') ?? 20,
       insuranceRates: {
         social: settingsMap.get('social_insurance_rate') ?? 8.0,
@@ -190,15 +206,16 @@ export class SettingService {
     } catch (err: unknown) {
       console.warn('[SettingService] Lỗi kết nối CSDL lấy settings, sử dụng cấu hình mặc định:', err);
       return {
-        personalDeductionMonthly: 11000000,
-        personalDeductionYearly: 132000000,
-        dependentDeductionMonthly: 4400000,
-        dependentDeductionYearly: 52800000,
-        baseSalary: 2340000,
+        personalDeductionMonthly: 15500000,
+        personalDeductionYearly: 186000000,
+        dependentDeductionMonthly: 6200000,
+        dependentDeductionYearly: 74400000,
+        baseSalary: 2530000,
+        regionalMinWageZone1: 4960000,
         maxInsuranceBaseMultiplier: 20,
         insuranceRates: { social: 8.0, health: 1.5, unemployment: 1.0 },
         withholdingFlatRate: 10.0,
-        withholdingThreshold: 2000000,
+        withholdingThreshold: 5000000,
         exemptionThreshold: 50000,
         maxVoluntaryPensionYearly: 12000000,
         taxBrackets: DEFAULT_DYNAMIC_TAX_BRACKETS.map((item) => ({
@@ -297,29 +314,35 @@ export class SettingService {
       const strVal = isStr ? (item.textValue ?? String(rawVal)) : undefined;
       let jsonVal = isObject ? rawVal : item.jsonValue;
 
-      // Chuẩn hóa và ép kiểu Number cho trường `rate` của progressive_tax_brackets
-      if (itemKey === 'progressive_tax_brackets' && jsonVal) {
-        try {
-          const parsedArr = typeof jsonVal === 'string' ? JSON.parse(jsonVal) : jsonVal;
-          if (Array.isArray(parsedArr)) {
-            jsonVal = parsedArr.map((b: any, idx: number) => ({
-              bracket: Number(b.bracket || idx + 1),
-              min: Number(b.min || 0),
-              max: b.max !== null && b.max !== undefined && b.max !== '' ? Number(b.max) : null,
-              rate: Number(
-                b.rate !== undefined && b.rate !== null && b.rate !== ''
-                  ? b.rate
-                  : b.taxRate !== undefined && b.taxRate !== null && b.taxRate !== ''
-                  ? b.taxRate
-                  : b.tax_rate !== undefined && b.tax_rate !== null && b.tax_rate !== ''
-                  ? b.tax_rate
-                  : 0
-              ),
-            }));
-          }
-        } catch (err: unknown) {
-          console.warn('[SettingService] Lỗi chuẩn hóa mảng progressive_tax_brackets trước khi lưu:', err);
+      if (itemKey === 'progressive_tax_brackets' && jsonVal !== undefined && jsonVal !== null) {
+        const parsedArr = typeof jsonVal === 'string' ? JSON.parse(jsonVal) : jsonVal;
+        if (!Array.isArray(parsedArr) || parsedArr.length === 0) {
+          throw new ValidationError('Biểu thuế lũy tiến phải là mảng gồm ít nhất 1 bậc thuế hợp lệ.');
         }
+        const normalized = parsedArr
+          .map((b: any, idx: number) => {
+            const bracket = Number(b.bracket ?? b.level ?? b.tier ?? b.bracketLevel ?? idx + 1);
+            const min = Number(b.min ?? b.minIncome ?? b.monthlyMin ?? b.monthly_min ?? 0);
+            const rawMax =
+              b.max !== undefined ? b.max : b.maxIncome !== undefined ? b.maxIncome : b.monthlyMax;
+            const max = rawMax !== null && rawMax !== undefined && rawMax !== '' ? Number(rawMax) : null;
+            const rate = Number(b.rate ?? b.taxRate ?? b.tax_rate ?? 0);
+            if (
+              !Number.isInteger(bracket) ||
+              bracket < 1 ||
+              Number.isNaN(min) ||
+              min < 0 ||
+              (max !== null && (Number.isNaN(max) || max <= min)) ||
+              Number.isNaN(rate) ||
+              rate < 0 ||
+              rate > 100
+            ) {
+              throw new ValidationError(`Dữ liệu bậc thuế số ${idx + 1} không hợp lệ.`);
+            }
+            return { bracket, min, max, rate };
+          })
+          .sort((a, b) => a.bracket - b.bracket);
+        jsonVal = normalized;
       }
 
       const dataToSave = {
@@ -328,25 +351,13 @@ export class SettingService {
         jsonValue: jsonVal,
         isActive: item.isActive,
       };
-      console.log('2. DATA_BEFORE_UPSERT:', dataToSave);
-      console.log('PAYLOAD_READY_FOR_DB:', jsonVal);
 
-      try {
-        const res = await settingRepository.updateSettingByKey(client, user.id, itemKey, dataToSave);
-        if (res) {
-          updatedCount++;
-          // Nếu cập nhật progressive_tax_brackets, đồng bộ luôn bảng quan hệ progressive_tax_brackets
-          if (itemKey === 'progressive_tax_brackets' && Array.isArray(jsonVal)) {
-            try {
-              await settingRepository.syncProgressiveTaxBracketsTable(client, jsonVal);
-            } catch (syncErr) {
-              console.warn('[SettingService] Cảnh báo đồng bộ bảng progressive_tax_brackets:', syncErr);
-            }
-          }
+      const res = await settingRepository.updateSettingByKey(client, user.id, itemKey, dataToSave);
+      if (res) {
+        updatedCount++;
+        if (itemKey === 'progressive_tax_brackets' && Array.isArray(jsonVal)) {
+          await settingRepository.syncProgressiveTaxBracketsTable(client, jsonVal);
         }
-      } catch (error) {
-        console.error('🔥 SERVICE_ERROR:', error);
-        throw error;
       }
     }
 

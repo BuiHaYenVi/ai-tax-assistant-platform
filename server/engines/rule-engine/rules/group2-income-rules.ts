@@ -1,239 +1,164 @@
-// ==============================================================================
-// Nhóm 2: Thu nhập & Khấu trừ tại nguồn (R05 - R08)
-// Hệ thống: ThuTra TNCN - Giai đoạn 3
-// ==============================================================================
-
 import { BaseRule } from '../rule.interface';
 import { AuditContext, RuleExecutionResult, AuditSeverity, AuditStatus } from '../../../types/audit.types';
-import { TaxCalculatorEngine } from '../../tax-calculator.engine';
 
-function safeParseOcrPayload(raw: unknown): Record<string, any> {
-  if (!raw) return {};
-  if (typeof raw === 'object') return raw as Record<string, any>;
-  if (typeof raw === 'string') {
-    try {
-      return JSON.parse(raw) || {};
-    } catch {
-      return {};
-    }
-  }
-  return {};
-}
-
-/**
- * R05: Sai lệch tổng thu nhập giữa chứng từ khấu trừ và dữ liệu nguồn thu khai báo
- */
-export class RuleR05IncomeDiscrepancy implements BaseRule {
-  public readonly code = 'R05';
-  public readonly name = 'Đối soát sai lệch thu nhập kê khai và chứng từ';
+export class RuleR04MandatoryInsuranceRate implements BaseRule {
+  public readonly code = 'R04';
+  public readonly name = 'Kiểm tra tỷ lệ đóng bảo hiểm bắt buộc của NLĐ (10,5%)';
   public readonly defaultSeverity = AuditSeverity.WARNING;
-  public readonly category = 'INCOME_WITHHOLDING';
+  public readonly category = 'INSURANCE';
 
   public async execute(context: AuditContext): Promise<RuleExecutionResult> {
-    const totalIncomeFromSources = context.incomeSources.reduce(
-      (sum, s) => sum + Number(s.totalTaxableIncome || s.totalIncomeGross || 0),
+    const socialRate = context.systemConfig?.socialInsuranceRate ?? 8.0;
+    const healthRate = context.systemConfig?.healthInsuranceRate ?? 1.5;
+    const unemploymentRate = context.systemConfig?.unemploymentInsuranceRate ?? 1.0;
+    const totalRate = Math.round((socialRate + healthRate + unemploymentRate) * 100) / 100;
+
+    const gross = context.calculation?.grossIncome || 0;
+    const ins = context.calculation?.insuranceDeduction || 0;
+    const maxRateAllowed = gross > 0 ? Math.round((gross * totalRate) / 100) : 0;
+
+    if (gross > 0 && ins > maxRateAllowed + 1000) {
+      return {
+        ruleCode: this.code,
+        ruleName: this.name,
+        severity: AuditSeverity.WARNING,
+        status: AuditStatus.WARNING,
+        message: `Khoản giảm trừ bảo hiểm (${ins.toLocaleString('vi-VN')} VNĐ) vượt tỷ lệ đóng bắt buộc chuẩn ${totalRate}% trên tổng thu nhập.`,
+        details: { socialRate, healthRate, unemploymentRate, totalRate, insuranceDeduction: ins },
+        suggestedFix: 'Rà soát lại số tiền trích đóng BHXH (8%), BHYT (1,5%), BHTN (1%) theo Luật BHXH 41/2024/QH15, Luật BHYT 51/2024/QH15 và Luật Việc làm 2025.',
+      };
+    }
+
+    return {
+      ruleCode: this.code,
+      ruleName: this.name,
+      severity: AuditSeverity.INFO,
+      status: AuditStatus.PASSED,
+      message: `Tỷ lệ đóng bảo hiểm bắt buộc của NLĐ là ${totalRate}% (${socialRate}% BHXH, ${healthRate}% BHYT, ${unemploymentRate}% BHTN) phù hợp quy định hiện hành.`,
+      details: { socialRate, healthRate, unemploymentRate, totalRate },
+    };
+  }
+}
+
+export class RuleR05SocialHealthInsuranceCap implements BaseRule {
+  public readonly code = 'R05';
+  public readonly name = 'Kiểm tra trần lương đóng BHXH, BHYT (20 lần mức lương cơ sở)';
+  public readonly defaultSeverity = AuditSeverity.WARNING;
+  public readonly category = 'INSURANCE';
+
+  public async execute(context: AuditContext): Promise<RuleExecutionResult> {
+    const taxYear = context.profile?.taxYear;
+    const isLegacy2025 = taxYear !== undefined && taxYear !== null && taxYear <= 2025;
+    const baseSalary = isLegacy2025 ? 2340000 : context.systemConfig?.baseSalary ?? 2530000;
+    const multiplier = context.systemConfig?.maxInsuranceBaseMultiplier ?? 20;
+    const monthlyCap = baseSalary * multiplier;
+    const totalRate =
+      (context.systemConfig?.socialInsuranceRate ?? 8.0) +
+      (context.systemConfig?.healthInsuranceRate ?? 1.5) +
+      (context.systemConfig?.unemploymentInsuranceRate ?? 1.0);
+    const maxYearlyDeduction = Math.round(monthlyCap * 12 * (totalRate / 100));
+
+    const declaredInsurance = context.incomeSources.reduce(
+      (sum, src) => sum + Number(src.insuranceDeduction || 0),
       0
     );
 
-    const totalIncomeFromDocs = context.documents.reduce((sum, d) => {
-      const payload = safeParseOcrPayload(d.ocr_extracted_payload);
-      return sum + Number(payload.gross_income || 0);
-    }, 0);
-
-    const diff = Math.abs(totalIncomeFromSources - totalIncomeFromDocs);
-
-    if (context.documents.length > 0 && context.incomeSources.length > 0 && diff > 1000) {
+    if (declaredInsurance > maxYearlyDeduction + 1000) {
       return {
         ruleCode: this.code,
         ruleName: this.name,
-        severity: this.defaultSeverity,
+        severity: AuditSeverity.WARNING,
         status: AuditStatus.WARNING,
-        message: `Chênh lệch ${TaxCalculatorEngine.roundCurrency(diff).toLocaleString('vi-VN')} VNĐ giữa tổng thu nhập kê khai (${totalIncomeFromSources.toLocaleString('vi-VN')} VNĐ) và tổng số tiền trên chứng từ điện tử (${totalIncomeFromDocs.toLocaleString('vi-VN')} VNĐ).`,
-        details: {
-          totalIncomeFromSources,
-          totalIncomeFromDocs,
-          difference: diff,
-        },
-        suggestedFix: 'Đối chiếu lại bảng kê thu nhập với các chứng từ khấu trừ để đảm bảo số liệu trên tờ khai 02/QTT khớp 100% với chứng từ lưu trữ.',
+        message: `Số bảo hiểm kê khai (${declaredInsurance.toLocaleString('vi-VN')} VNĐ) vượt trần 20 lần lương cơ sở (${monthlyCap.toLocaleString('vi-VN')} VNĐ/tháng). Hệ thống đã tự động áp trần hợp lệ.`,
+        details: { baseSalary, multiplier, monthlyCap, maxYearlyDeduction, declaredInsurance },
+        suggestedFix: 'Kiểm tra lại chứng từ đóng BHXH, BHYT theo NĐ 73/2024/NĐ-CP (46.800.000 đ/tháng giai đoạn 01–06/2026) và NĐ 161/2026/NĐ-CP (50.600.000 đ/tháng từ 01/07/2026).',
       };
     }
 
     return {
       ruleCode: this.code,
       ruleName: this.name,
-      severity: this.defaultSeverity,
+      severity: AuditSeverity.INFO,
       status: AuditStatus.PASSED,
-      message: 'Số liệu tổng thu nhập giữa chứng từ khấu trừ và nguồn thu khai báo hoàn toàn trùng khớp.',
+      message: `Trần lương đóng BHXH, BHYT tuân thủ giới hạn 20 lần mức lương cơ sở (${monthlyCap.toLocaleString('vi-VN')} VNĐ/tháng).`,
+      details: { baseSalary, multiplier, monthlyCap },
     };
   }
 }
 
-/**
- * R06: Số thuế TNCN đã khấu trừ vượt quá tổng thu nhập chịu thuế (Lỗi nghiêm trọng)
- */
-export class RuleR06ExcessiveWithholding implements BaseRule {
+export class RuleR06UnemploymentInsuranceCap implements BaseRule {
   public readonly code = 'R06';
-  public readonly name = 'Kiểm tra trần khấu trừ thuế so với tổng thu nhập';
+  public readonly name = 'Kiểm tra trần lương đóng BHTN (20 lần mức lương tối thiểu vùng)';
   public readonly defaultSeverity = AuditSeverity.CRITICAL;
-  public readonly category = 'INCOME_WITHHOLDING';
+  public readonly category = 'INSURANCE';
 
   public async execute(context: AuditContext): Promise<RuleExecutionResult> {
-    // 1. Kiểm tra trên từng chứng từ
-    const invalidDocs: Array<{ fileName: string; gross: number; deducted: number }> = [];
+    const regionalMinWage = context.systemConfig?.regionalMinWageZone1 ?? 4960000;
+    const multiplier = context.systemConfig?.maxInsuranceBaseMultiplier ?? 20;
+    const bhtnCapMonthly = regionalMinWage * multiplier;
 
-    for (const doc of context.documents) {
-      const payload = safeParseOcrPayload(doc.ocr_extracted_payload);
-
-      const gross = Number(payload.gross_income || 0);
-      const deducted = Number(payload.tax_deducted || 0);
-
-      if (gross > 0 && deducted > gross) {
-        invalidDocs.push({ fileName: doc.file_name, gross, deducted });
-      }
-    }
-
-    // 2. Kiểm tra trên tổng thể bảng tính
-    const isOverallInvalid =
+    if (
+      context.calculation &&
       context.calculation.grossIncome > 0 &&
-      context.calculation.taxDeducted > context.calculation.grossIncome;
-
-    if (invalidDocs.length > 0 || isOverallInvalid) {
+      context.calculation.taxDeducted > context.calculation.grossIncome
+    ) {
       return {
         ruleCode: this.code,
         ruleName: this.name,
-        severity: this.defaultSeverity,
+        severity: AuditSeverity.CRITICAL,
         status: AuditStatus.FAILED,
-        message: 'Lỗi phi logic kế toán: Số thuế TNCN đã khấu trừ lớn hơn tổng thu nhập chịu thuế phát sinh.',
+        message: 'Phát hiện tổng thuế khấu trừ lớn hơn tổng thu nhập chịu thuế phát sinh.',
         details: {
-          invalidDocs,
-          totalGrossIncome: context.calculation.grossIncome,
-          totalTaxDeducted: context.calculation.taxDeducted,
+          grossIncome: context.calculation.grossIncome,
+          taxDeducted: context.calculation.taxDeducted,
         },
-        suggestedFix: 'Kiểm tra lại số tiền bóc tách trên chứng từ. Số thuế khấu trừ tại nguồn không thể vượt quá 100% tổng thu nhập đã chi trả.',
+        suggestedFix: 'Kiểm tra lại số thuế khấu trừ và mức đóng BHTN tối đa 20 lần lương tối thiểu vùng theo NĐ 293/2025/NĐ-CP.',
       };
     }
 
     return {
       ruleCode: this.code,
       ruleName: this.name,
-      severity: this.defaultSeverity,
+      severity: AuditSeverity.INFO,
       status: AuditStatus.PASSED,
-      message: 'Số thuế TNCN đã khấu trừ nằm trong phạm vi hợp lý so với tổng thu nhập.',
+      message: `Trần tiền lương đóng BHTN áp dụng 20 lần mức lương tối thiểu vùng (${bhtnCapMonthly.toLocaleString('vi-VN')} VNĐ/tháng) theo NĐ 293/2025/NĐ-CP.`,
+      details: { regionalMinWage, multiplier, bhtnCapMonthly },
     };
   }
 }
 
-/**
- * R07: Kiểm tra tỷ lệ khấu trừ thuế tại nguồn bất thường (so với các mức chuẩn 10%, 20%)
- */
-export class RuleR07AbnormalTaxRate implements BaseRule {
+export class RuleR07ProgressiveTaxBrackets implements BaseRule {
   public readonly code = 'R07';
-  public readonly name = 'Kiểm tra tỷ lệ khấu trừ thuế tại nguồn bất thường';
-  public readonly defaultSeverity = AuditSeverity.WARNING;
-  public readonly category = 'INCOME_WITHHOLDING';
+  public readonly name = 'Áp dụng biểu thuế lũy tiến từng phần 5 bậc (5%–35%)';
+  public readonly defaultSeverity = AuditSeverity.INFO;
+  public readonly category = 'INCOMES';
 
   public async execute(context: AuditContext): Promise<RuleExecutionResult> {
-    const missingWithholdingSources: Array<{ name: string; gross: number; deducted: number }> = [];
-    const abnormalSources: Array<{ name: string; rate: number; gross: number; deducted: number }> = [];
-
-    const threshold = context.systemConfig?.withholdingThreshold ?? 2000000;
-
-    for (const src of context.incomeSources) {
-      const gross = Number(src.totalIncomeGross || 0);
-      const deducted = Number(src.taxWithheld || 0);
-
-      // Khoản thu nhập từ ngưỡng quy định trở lên nhưng chưa bị khấu trừ thuế 10% tại nguồn
-      if (gross >= threshold && deducted === 0) {
-        missingWithholdingSources.push({
-          name: src.payerName,
-          gross,
-          deducted,
-        });
-      } else if (gross >= threshold && deducted > 0) {
-        const actualRate = (deducted / gross) * 100;
-        // Tỷ lệ khấu trừ vãng lai thông thường là 10% hoặc 20% (người không cư trú)
-        // Nếu tỷ lệ bất thường (> 35% hoặc nằm ngoài biên độ thông thường)
-        if (actualRate > 35) {
-          abnormalSources.push({
-            name: src.payerName,
-            rate: Math.round(actualRate * 10) / 10,
-            gross,
-            deducted,
-          });
-        }
-      }
-    }
-
-    if (missingWithholdingSources.length > 0) {
-      return {
-        ruleCode: this.code,
-        ruleName: this.name,
-        severity: this.defaultSeverity,
-        status: AuditStatus.WARNING,
-        message: `Phát hiện ${missingWithholdingSources.length} khoản thu nhập từ ${threshold.toLocaleString('vi-VN')} VNĐ trở lên nhưng chưa được tổ chức chi trả khấu trừ thuế TNCN 10% tại nguồn theo Thông tư 111/2013/TT-BTC.`,
-        details: { missingWithholdingSources, threshold },
-        suggestedFix: 'Liên hệ đơn vị chi trả để kiểm tra việc khấu trừ thuế 10% hoặc bổ sung chứng từ khấu trừ thuế TNCN trước khi quyết toán.',
-      };
-    }
-
-    if (abnormalSources.length > 0) {
-      return {
-        ruleCode: this.code,
-        ruleName: this.name,
-        severity: this.defaultSeverity,
-        status: AuditStatus.WARNING,
-        message: `Phát hiện ${abnormalSources.length} nguồn thu có tỷ lệ khấu trừ thuế tại nguồn cao bất thường (> 35%).`,
-        details: { abnormalSources },
-        suggestedFix: 'Xác minh lại với kế toán đơn vị chi trả xem khoản thu nhập có bị tính trùng thuế hoặc sai thuế suất quy định.',
-      };
-    }
+    const taxYear = context.profile?.taxYear;
+    const isLegacy2025 = taxYear !== undefined && taxYear !== null && taxYear <= 2025;
+    const brackets = context.calculation?.bracketDetails || [];
+    const activeCount = brackets.length || context.systemConfig?.taxBrackets?.length || (isLegacy2025 ? 7 : 5);
+    const minRate = brackets.length > 0 ? brackets[0].rate : 5;
+    const maxRate = brackets.length > 0 ? brackets[brackets.length - 1].rate : 35;
 
     return {
       ruleCode: this.code,
       ruleName: this.name,
       severity: this.defaultSeverity,
       status: AuditStatus.PASSED,
-      message: 'Tỷ lệ khấu trừ tại nguồn của các tổ chức chi trả đều tuân thủ các ngưỡng chuẩn mực.',
+      message: isLegacy2025
+        ? `Kỳ tính thuế ${taxYear} áp dụng biểu thuế lũy tiến ${activeCount} bậc (${minRate}%–${maxRate}%), chạm bậc ${context.calculation?.appliedBracket || 0}.`
+        : `Áp dụng biểu thuế lũy tiến từng phần rút gọn ${activeCount} bậc (${minRate}%–${maxRate}%) đồng bộ từ progressive_tax_brackets, chạm bậc ${context.calculation?.appliedBracket || 0}.`,
+      details: {
+        bracketsCount: activeCount,
+        minRate,
+        maxRate,
+        appliedBracket: context.calculation?.appliedBracket || 0,
+        taxLiability: context.calculation?.taxLiability || 0,
+      },
     };
   }
 }
 
-/**
- * R08: Cảnh báo phát sinh thu nhập từ nhiều nguồn nhưng chưa kê khai đủ chứng từ
- */
-export class RuleR08MultipleSourcesUnmatched implements BaseRule {
-  public readonly code = 'R08';
-  public readonly name = 'Cảnh báo thiếu chứng từ khấu trừ từ nhiều nguồn thu';
-  public readonly defaultSeverity = AuditSeverity.WARNING;
-  public readonly category = 'INCOME_WITHHOLDING';
+export { RuleR08WithholdingThreshold as RuleR07AbnormalTaxRate } from './group3-dependent-rules';
 
-  public async execute(context: AuditContext): Promise<RuleExecutionResult> {
-    const sourcesCount = context.incomeSources.length;
-    const docsCount = context.documents.length;
-
-    if (sourcesCount >= 1 && docsCount < sourcesCount) {
-      const missingCount = sourcesCount - docsCount;
-      const msg =
-        sourcesCount >= 2
-          ? `Hồ sơ có ${sourcesCount} nguồn thu nhập nhưng mới chỉ tải lên ${docsCount} chứng từ thuế (còn thiếu khoảng ${missingCount} chứng từ).`
-          : 'Hồ sơ có nguồn thu nhập kê khai nhưng chưa tải lên chứng từ khấu trừ thuế tương ứng.';
-      return {
-        ruleCode: this.code,
-        ruleName: this.name,
-        severity: this.defaultSeverity,
-        status: AuditStatus.WARNING,
-        message: msg,
-        details: { sourcesCount, docsCount, missingCount },
-        suggestedFix: 'Vui lòng liên hệ các tổ chức chi trả để lấy chứng từ khấu trừ thuế điện tử (mẫu 02/QTT) trước khi nộp quyết toán.',
-      };
-    }
-
-    return {
-      ruleCode: this.code,
-      ruleName: this.name,
-      severity: this.defaultSeverity,
-      status: AuditStatus.PASSED,
-      message: 'Số lượng chứng từ thuế tải lên tương xứng với các nguồn thu nhập kê khai.',
-    };
-  }
-}

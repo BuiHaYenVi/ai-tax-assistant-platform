@@ -208,22 +208,20 @@ export class DeadlineAlertService {
     let unverifiedDocCount = 0;
 
     if (profile) {
-      const [incomeRes, docRes] = await Promise.all([
-        client.query<{ cnt: string }>(
-          `SELECT COUNT(*)::text AS cnt FROM income_sources WHERE profile_id = $1;`,
-          [profile.id]
-        ),
-        client.query<{ total: string; unverified: string }>(
-          `
-          SELECT
-            COUNT(*)::text AS total,
-            COUNT(*) FILTER (WHERE verification_status IN ('unverified', 'flagged_discrepancy'))::text AS unverified
-          FROM tax_documents
-          WHERE profile_id = $1;
-          `,
-          [profile.id]
-        ),
-      ]);
+      const incomeRes = await client.query<{ cnt: string }>(
+        `SELECT COUNT(*)::text AS cnt FROM income_sources WHERE profile_id = $1;`,
+        [profile.id]
+      );
+      const docRes = await client.query<{ total: string; unverified: string }>(
+        `
+        SELECT
+          COUNT(*)::text AS total,
+          COUNT(*) FILTER (WHERE verification_status IN ('unverified', 'flagged_discrepancy'))::text AS unverified
+        FROM tax_documents
+        WHERE profile_id = $1;
+        `,
+        [profile.id]
+      );
       incomeCount = Number(incomeRes.rows[0]?.cnt || 0);
       docCount = Number(docRes.rows[0]?.total || 0);
       unverifiedDocCount = Number(docRes.rows[0]?.unverified || 0);
