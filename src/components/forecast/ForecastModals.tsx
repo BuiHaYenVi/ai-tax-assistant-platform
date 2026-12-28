@@ -8,6 +8,10 @@ import {
 } from 'lucide-react';
 import { useTaxFiling } from '../../contexts/TaxFilingContext';
 import { adminApi } from '../../services/admin.api';
+import {
+  resolvePersonalUnitRate,
+  calculateEligibleDependentDeduction,
+} from '../../utils/taxSettlementUtils';
 
 const formatMoney = (val?: number | null) => {
   if (val === undefined || val === null || isNaN(val)) return '0 VNĐ';
@@ -55,17 +59,17 @@ export const CalculationFormulaModal: React.FC<{ isOpen: boolean; onClose: () =>
   isOpen,
   onClose
 }) => {
-  const { activeProfile, incomeSources, dependents, latestAuditResult } = useTaxFiling();
+  const { activeProfile, selectedTaxYear, incomeSources, dependents, latestAuditResult } = useTaxFiling();
   const [taxConfig, setTaxConfig] = useState<{
     personalMonthly: number;
     personalYearly: number;
     dependentMonthly: number;
     dependentYearly: number;
   }>({
-    personalMonthly: 11000000,
-    personalYearly: 132000000,
-    dependentMonthly: 4400000,
-    dependentYearly: 52800000,
+    personalMonthly: 15500000,
+    personalYearly: 186000000,
+    dependentMonthly: 6200000,
+    dependentYearly: 74400000,
   });
 
   useEffect(() => {
@@ -74,10 +78,10 @@ export const CalculationFormulaModal: React.FC<{ isOpen: boolean; onClose: () =>
       .then((res) => {
         if (isMounted && res.success && res.data) {
           setTaxConfig({
-            personalMonthly: Number(res.data.personalDeductionMonthly) || 11000000,
-            personalYearly: Number(res.data.personalDeductionYearly) || 132000000,
-            dependentMonthly: Number(res.data.dependentDeductionMonthly) || 4400000,
-            dependentYearly: Number(res.data.dependentDeductionYearly) || 52800000,
+            personalMonthly: Number(res.data.personalDeductionMonthly) || 15500000,
+            personalYearly: Number(res.data.personalDeductionYearly) || 186000000,
+            dependentMonthly: Number(res.data.dependentDeductionMonthly) || 6200000,
+            dependentYearly: Number(res.data.dependentDeductionYearly) || 74400000,
           });
         }
       })
@@ -92,10 +96,19 @@ export const CalculationFormulaModal: React.FC<{ isOpen: boolean; onClose: () =>
 
   const calc = latestAuditResult?.calculation;
   const financial = activeProfile?.financialSummary;
+  const effectiveTaxYear = Number(activeProfile?.taxYear || selectedTaxYear || new Date().getFullYear());
+  const effectivePersonalMonthly = resolvePersonalUnitRate(effectiveTaxYear, taxConfig.personalMonthly);
+  const depSummary = calculateEligibleDependentDeduction(
+    dependents,
+    effectiveTaxYear,
+    taxConfig.dependentMonthly,
+    activeProfile?.id
+  );
+  const effectiveDependentMonthly = depSummary.monthlyRate;
 
   const totalIncome = calc?.grossIncome ?? financial?.totalTaxableIncome ?? incomeSources.reduce((s, i) => s + Number(i.totalTaxableIncome || i.totalIncomeGross || 0), 0);
-  const personalDeduction = calc?.personalDeduction ?? financial?.personalDeductionAmount ?? taxConfig.personalYearly;
-  const dependentDeduction = calc?.dependentDeduction ?? financial?.dependentDeductionAmount ?? (dependents.length * taxConfig.dependentYearly);
+  const personalDeduction = calc?.personalDeduction ?? financial?.personalDeductionAmount ?? (effectivePersonalMonthly * 12);
+  const dependentDeduction = calc?.dependentDeduction ?? financial?.dependentDeductionAmount ?? depSummary.totalDeduction;
   const insuranceDeduction = calc?.insuranceDeduction ?? financial?.insuranceDeductionAmount ?? incomeSources.reduce((s, i) => s + Number(i.insuranceDeduction || 0), 0);
   const taxableIncome = calc?.taxableIncome ?? financial?.assessableIncome ?? Math.max(0, totalIncome - personalDeduction - dependentDeduction - insuranceDeduction);
   const taxLiability = calc?.taxLiability ?? financial?.taxPayable ?? 0;
@@ -103,13 +116,13 @@ export const CalculationFormulaModal: React.FC<{ isOpen: boolean; onClose: () =>
   const refund = calc ? calc.taxRefund : (taxDeducted > taxLiability ? taxDeducted - taxLiability : 0);
   const payable = calc ? calc.taxPayable : (taxLiability > taxDeducted ? taxLiability - taxDeducted : 0);
 
-  const personalMonthlyLabel = taxConfig.personalMonthly >= 1000000 && taxConfig.personalMonthly % 1000000 === 0
-    ? `${taxConfig.personalMonthly / 1000000}tr`
-    : `${new Intl.NumberFormat('vi-VN').format(taxConfig.personalMonthly)}đ`;
+  const personalMonthlyLabel = effectivePersonalMonthly >= 1000000 && effectivePersonalMonthly % 1000000 === 0
+    ? `${effectivePersonalMonthly / 1000000}tr`
+    : `${new Intl.NumberFormat('vi-VN').format(effectivePersonalMonthly)}đ`;
 
-  const dependentMonthlyLabel = taxConfig.dependentMonthly >= 1000000 && taxConfig.dependentMonthly % 1000000 === 0
-    ? `${taxConfig.dependentMonthly / 1000000}tr`
-    : `${new Intl.NumberFormat('vi-VN').format(taxConfig.dependentMonthly)}đ`;
+  const dependentMonthlyLabel = effectiveDependentMonthly >= 1000000 && effectiveDependentMonthly % 1000000 === 0
+    ? `${effectiveDependentMonthly / 1000000}tr`
+    : `${new Intl.NumberFormat('vi-VN').format(effectiveDependentMonthly)}đ`;
 
   return (
     <ForecastBaseModal isOpen={isOpen} onClose={onClose} title="Chi tiết công thức tính Nghĩa vụ thuế TNCN">
@@ -133,7 +146,7 @@ export const CalculationFormulaModal: React.FC<{ isOpen: boolean; onClose: () =>
           </div>
 
           <div className="flex justify-between py-1 border-b border-slate-200/60">
-            <span className="text-slate-600">3. Giảm trừ người phụ thuộc ({dependents.length} NPT{dependents.length > 0 ? ` × ${dependentMonthlyLabel}/tháng` : ''}):</span>
+            <span className="text-slate-600">3. Giảm trừ người phụ thuộc ({depSummary.eligibleDependents.length} NPT, {depSummary.totalMonths} tháng{depSummary.totalMonths > 0 ? ` × ${dependentMonthlyLabel}/tháng` : ''}):</span>
             <span className="font-bold text-slate-900 font-mono">- {formatMoney(dependentDeduction)}</span>
           </div>
 

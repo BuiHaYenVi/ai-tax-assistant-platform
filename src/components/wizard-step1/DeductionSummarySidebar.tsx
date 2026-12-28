@@ -5,20 +5,22 @@ interface DeductionSummarySidebarProps {
   personalDeduction?: number;
   dependentDeduction?: number;
   dependentCount?: number;
+  totalMonths?: number;
   dependentMonthlyRate?: number;
 }
 
 export const DeductionSummarySidebar: React.FC<DeductionSummarySidebarProps> = ({
-  personalDeduction = 132000000,
-  dependentDeduction = 52800000,
-  dependentCount = 1,
-  dependentMonthlyRate = 4400000
+  personalDeduction = 186000000,
+  dependentDeduction = 0,
+  dependentCount = 0,
+  totalMonths,
+  dependentMonthlyRate = 6200000
 }) => {
   const totalDeduction = personalDeduction + dependentDeduction;
+  const effectiveMonths = totalMonths !== undefined ? totalMonths : dependentCount * 12;
 
   return (
     <div className="bg-white border border-slate-200/90 rounded-2xl p-5 shadow-xs space-y-4">
-      {/* 1. Header */}
       <div className="flex items-center justify-between pb-2.5 border-b border-slate-100">
         <h3 className="font-extrabold text-slate-900 text-sm tracking-tight">
           Tóm tắt Mức Giảm trừ Dự kiến
@@ -28,7 +30,6 @@ export const DeductionSummarySidebar: React.FC<DeductionSummarySidebarProps> = (
         </span>
       </div>
 
-      {/* 2. Calculation Breakdown */}
       <div className="space-y-2.5 text-xs">
         <div className="flex items-center justify-between text-slate-600">
           <span>Giảm trừ bản thân (12 tháng):</span>
@@ -45,7 +46,7 @@ export const DeductionSummarySidebar: React.FC<DeductionSummarySidebarProps> = (
             </span>
           </div>
           <div className="text-[10px] text-slate-400">
-            {dependentCount} người x 12 tháng x {new Intl.NumberFormat('vi-VN').format(dependentMonthlyRate)}
+            {dependentCount} người ({effectiveMonths} tháng) x {new Intl.NumberFormat('vi-VN').format(dependentMonthlyRate)}
           </div>
         </div>
       </div>

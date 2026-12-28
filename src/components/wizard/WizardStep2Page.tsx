@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Plus, Wallet } from 'lucide-react';
 import { StepHeader } from './StepHeader';
 import { OcrUploader, type OcrExtractedResult } from './OcrUploader';
+import { UploadedDocumentsList } from './UploadedDocumentsList';
 import { IncomeSourceItemCard } from './IncomeSourceItemCard';
 import { RealtimeTaxSidebar } from './RealtimeTaxSidebar';
 import { WizardFooter } from './WizardFooter';
@@ -15,7 +16,7 @@ import { IncomeFormModal, type IncomeFormData, type IncomeCategory } from '../mo
 
 import { useTaxFiling } from '../../contexts/TaxFilingContext';
 import { useToast } from '../../contexts/ToastContext';
-import type { IncomeSourceDto } from '../../types/business.types';
+import type { IncomeSourceDto, TaxDocumentDto } from '../../types/business.types';
 
 interface WizardStep2PageProps {
   onBackToStep1?: () => void;
@@ -32,15 +33,23 @@ export const WizardStep2Page: React.FC<WizardStep2PageProps> = ({
 }) => {
   const { toast } = useToast();
   const { 
-    activeProfile, 
+    activeProfile,
+    selectedTaxYear,
     incomeSources, 
     documents,
     addIncomeSource, 
     updateIncomeSource, 
-    removeIncomeSource, 
+    removeIncomeSource,
+    removeDocument,
+    refreshDocuments,
     executeAudit, 
     createNewProfile 
   } = useTaxFiling();
+
+  const isProfileLocked = ['submitted', 'accepted', 'refund_processed'].includes(activeProfile?.filingStatus || '');
+  const existingPersonalDeductionSources = incomeSources
+    .filter((s) => s.category === 'salary_contract' && Boolean(s.applyPersonalDeduction))
+    .map((s) => ({ id: s.id, payerName: s.payerName }));
 
   // Modal States
   const [isIncomeModalOpen, setIsIncomeModalOpen] = useState(false);
@@ -51,30 +60,78 @@ export const WizardStep2Page: React.FC<WizardStep2PageProps> = ({
   const [isViewScanOpen, setIsViewScanOpen] = useState(false);
   const [scanModalProps, setScanModalProps] = useState<Partial<ViewScanModalProps>>({});
   const [lastUploadedResult, setLastUploadedResult] = useState<OcrExtractedResult | null>(null);
+  const [pendingCertificateDocId, setPendingCertificateDocId] = useState<string | null>(null);
   const [isRuleEngineOpen, setIsRuleEngineOpen] = useState(false);
   const [isScanningRules, setIsScanningRules] = useState(false);
 
-  // Mở modal thêm mới thủ công
+  useEffect(() => {
+    setLastUploadedResult(null);
+    setPendingCertificateDocId(null);
+    setScanModalProps({});
+    setIsViewScanOpen(false);
+    setIsIncomeModalOpen(false);
+    setModalInitialData(null);
+    setEditingSource(null);
+  }, [activeProfile?.id, activeProfile?.taxYear, selectedTaxYear]);
+
+  useEffect(() => {
+    if (documents.length === 0) {
+      setLastUploadedResult(null);
+      setScanModalProps({});
+      return;
+    }
+    if (lastUploadedResult?.documentId && !documents.some((d) => d.id === lastUploadedResult.documentId)) {
+      setLastUploadedResult(null);
+      setScanModalProps({});
+    }
+  }, [documents, lastUploadedResult?.documentId]);
+
   const handleOpenAddManual = () => {
+    if (isProfileLocked) {
+      toast.error('Hồ sơ đã khóa chỉnh sửa', 'Hồ sơ kỳ này đã nộp hoặc tiếp nhận chính thức nên không thể thêm nguồn thu nhập.');
+      return;
+    }
     setEditingSource(null);
     setModalInitialData(null);
+    setPendingCertificateDocId(null);
     setIsIncomeModalOpen(true);
   };
 
-  // Mở modal chỉnh sửa nguồn thu nhập hiện có
+  const extractMonthFromDate = (raw?: string | null): number | null => {
+    if (!raw) return null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+      const m = Number(raw.slice(5, 7));
+      return m >= 1 && m <= 12 ? m : null;
+    }
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return null;
+    return d.getMonth() + 1;
+  };
+
   const handleOpenEdit = (source: IncomeSourceDto) => {
     setEditingSource(source);
-    const category: IncomeCategory = source.category === 'salary_contract' 
-      ? 'labor' 
-      : source.category === 'freelance_10pct' 
-        ? 'freelance' 
-        : 'labor';
+    setPendingCertificateDocId(null);
+    const titleLower = (source.contractTitle || '').toLowerCase();
+    const category: IncomeCategory = source.category === 'salary_contract'
+      ? 'labor'
+      : source.category === 'freelance_10pct'
+        ? 'freelance'
+        : titleLower.includes('đầu tư') || titleLower.includes('cổ tức')
+          ? 'capital'
+          : 'rental';
+    const currentYear = activeProfile?.taxYear ?? selectedTaxYear ?? new Date().getFullYear();
+    const startM = extractMonthFromDate(source.periodStartDate) ?? 1;
+    const fallbackEndM = Math.min(12, Math.max(startM, startM + (Number(source.workingMonthsCount) || 12) - 1));
+    const endM = Math.max(startM, extractMonthFromDate(source.periodEndDate) ?? fallbackEndM);
 
     setModalInitialData({
       id: source.id,
       category,
       companyName: source.payerName,
       taxCode: source.payerMst,
+      fromMonth: `${String(startM).padStart(2, '0')}/${currentYear}`,
+      toMonth: `${String(endM).padStart(2, '0')}/${currentYear}`,
+      monthsWorked: endM - startM + 1,
       totalIncome: Number(source.totalTaxableIncome || source.totalIncomeGross || 0),
       taxWithheld: Number(source.taxWithheld || 0),
       insuranceDeduction: Number(source.insuranceDeduction || 0),
@@ -83,15 +140,49 @@ export const WizardStep2Page: React.FC<WizardStep2PageProps> = ({
     setIsIncomeModalOpen(true);
   };
 
-  // Xóa nguồn thu nhập khỏi cơ sở dữ liệu
   const handleDeleteSource = async (id: string, payerName: string) => {
+    if (isProfileLocked) {
+      toast.error('Hồ sơ đã khóa chỉnh sửa', 'Hồ sơ kỳ này đã nộp hoặc tiếp nhận chính thức nên không thể xóa nguồn thu nhập.');
+      return;
+    }
     const isConfirmed = window.confirm(
       `Bạn có chắc chắn muốn xóa nguồn thu nhập "${payerName}" khỏi cơ sở dữ liệu?`
     );
     if (!isConfirmed) return;
 
     try {
+      const targetSource = incomeSources.find((s) => s.id === id);
       await removeIncomeSource(id);
+
+      if (targetSource) {
+        const linkedDocs = documents.filter(
+          (d) =>
+            (targetSource.eCertificateCode &&
+              (d.id === targetSource.eCertificateCode ||
+                (Boolean(d.extractedData?.document_number) &&
+                  d.extractedData?.document_number === targetSource.eCertificateCode))) ||
+            d.incomeSourceId === targetSource.id
+        );
+        for (const doc of linkedDocs) {
+          try {
+            await removeDocument(doc.id);
+          } catch {
+          }
+        }
+        if (linkedDocs.length > 0) {
+          await refreshDocuments();
+        }
+        if (
+          lastUploadedResult &&
+          (linkedDocs.some((d) => d.id === lastUploadedResult.documentId) ||
+            (targetSource.payerMst && lastUploadedResult.taxCode === targetSource.payerMst) ||
+            incomeSources.length <= 1)
+        ) {
+          setLastUploadedResult(null);
+          setScanModalProps({});
+        }
+      }
+
       toast.success('✓ Đã xóa nguồn thu nhập thành công khỏi cơ sở dữ liệu.', payerName);
     } catch (err: unknown) {
       console.error('Lỗi khi xóa nguồn thu nhập:', err);
@@ -104,15 +195,15 @@ export const WizardStep2Page: React.FC<WizardStep2PageProps> = ({
     const target = extracted || lastUploadedResult;
 
     if (source) {
-      // Tìm chứng từ tương ứng trong danh sách documents của context
-      const matchedDoc = documents.find((d) => 
+      const matchedDoc = documents.find((d) =>
         (source.eCertificateCode && d.id === source.eCertificateCode) ||
+        d.incomeSourceId === source.id ||
         (source.payerMst && d.extractedData?.tax_code_issuer === source.payerMst) ||
         (source.payerMst && d.fileName.includes(source.payerMst))
       );
 
       setScanModalProps({
-        fileName: matchedDoc?.fileName || (source.eCertificateCode ? `Chung_tu_${source.payerMst}.pdf` : `${source.payerName}_ChungTu.pdf`),
+        fileName: matchedDoc?.fileName || '',
         payerName: source.payerName,
         payerMst: source.payerMst,
         grossIncome: Number(source.totalTaxableIncome || source.totalIncomeGross || 0),
@@ -137,35 +228,42 @@ export const WizardStep2Page: React.FC<WizardStep2PageProps> = ({
       });
     } else {
       setScanModalProps({
-        fileName: 'Chua_co_chung_tu.pdf',
-        payerName: 'Chưa có chứng từ nào được tải lên',
+        fileName: '',
+        payerName: '',
         payerMst: '',
         grossIncome: 0,
         taxWithheld: 0,
         fileUrl: undefined,
         previewUrl: undefined,
+        documentId: undefined,
       });
     }
     setIsViewScanOpen(true);
   };
 
-  // Xử lý sau khi quét OCR chứng từ thành công
   const handleOcrScanSuccess = (extracted: OcrExtractedResult) => {
     setLastUploadedResult(extracted);
-    toast.success(
-      '✓ Quét OCR chứng từ thành công!', 
-      `Bóc tách: ${extracted.companyName} (${new Intl.NumberFormat('vi-VN').format(extracted.totalIncome)} VNĐ)`
-    );
+    if (extracted.isFallback) {
+      toast.warning(
+        'Chưa bóc tách được tự động từ chứng từ',
+        'Vui lòng xem tệp gốc và nhập số liệu thủ công tại form đối soát.'
+      );
+    } else {
+      toast.success(
+        '✓ Quét OCR chứng từ thành công!',
+        `Bóc tách: ${extracted.companyName || 'Đã đọc tệp'} (${new Intl.NumberFormat('vi-VN').format(extracted.totalIncome)} VNĐ)`
+      );
+    }
 
-    // Mở modal xác nhận với dữ liệu đã điền sẵn từ OCR
     setEditingSource(null);
+    setPendingCertificateDocId(extracted.documentId || null);
     setModalInitialData({
       category: 'labor',
       companyName: extracted.companyName,
       taxCode: extracted.taxCode,
       totalIncome: extracted.totalIncome,
       taxWithheld: extracted.taxWithheld,
-      insuranceDeduction: extracted.insuranceDeduction || Math.round(extracted.totalIncome * 0.105),
+      insuranceDeduction: Number(extracted.insuranceDeduction || 0),
       applyPersonalDeduction: true,
     });
     setScanModalProps({
@@ -185,30 +283,57 @@ export const WizardStep2Page: React.FC<WizardStep2PageProps> = ({
 
   // Lưu thông tin nguồn thu nhập vào PostgreSQL
   const handleSaveIncome = async (formData: IncomeFormData) => {
+    if (isProfileLocked) {
+      toast.error('Hồ sơ đã khóa chỉnh sửa', 'Hồ sơ kỳ này đã nộp hoặc tiếp nhận chính thức.');
+      return;
+    }
     try {
       let targetProfileId = activeProfile?.id;
       if (!targetProfileId) {
-        const created = await createNewProfile(2025, '105', 'Cục Thuế TP Hồ Chí Minh');
+        const created = await createNewProfile(selectedTaxYear || 2025, '105', 'Cục Thuế TP Hồ Chí Minh');
         targetProfileId = created.id;
       }
 
-      const category = formData.category === 'labor' 
-        ? 'salary_contract' 
-        : formData.category === 'freelance' 
-          ? 'freelance_10pct' 
+      const category = formData.category === 'labor'
+        ? 'salary_contract'
+        : formData.category === 'freelance'
+          ? 'freelance_10pct'
           : 'other';
 
+      const contractTitle = formData.category === 'capital'
+        ? 'Đầu tư vốn / Cổ tức'
+        : formData.category === 'rental'
+          ? 'Cho thuê tài sản / Khác'
+          : formData.category === 'freelance'
+            ? 'Hợp đồng vãng lai 10%'
+            : 'Hợp đồng lao động';
+
+      const withholdingRate = formData.category === 'freelance'
+        ? 10
+        : formData.category === 'capital' || formData.category === 'rental'
+          ? 5
+          : 0;
+
+      const workingMonthsCount = Math.min(12, Math.max(1, Number(formData.monthsWorked || 12)));
+      const personalDeductionMonths = formData.applyPersonalDeduction ? workingMonthsCount : 0;
+
       if (editingSource) {
-        // Cập nhật nguồn thu nhập có sẵn
         await updateIncomeSource(editingSource.id, {
           category,
           payerName: formData.companyName,
           payerMst: formData.taxCode,
+          contractTitle,
+          withholdingRate,
+          workingMonthsCount,
+          periodStartDate: formData.periodStartDate,
+          periodEndDate: formData.periodEndDate,
+          isActiveInDecember: formData.isActiveInDecember,
           totalIncomeGross: formData.totalIncome,
           totalTaxableIncome: formData.totalIncome,
           taxWithheld: formData.taxWithheld,
           insuranceDeduction: formData.category === 'labor' ? (formData.insuranceDeduction || 0) : 0,
           applyPersonalDeduction: formData.applyPersonalDeduction,
+          personalDeductionMonths,
         });
 
         toast.success(
@@ -216,17 +341,24 @@ export const WizardStep2Page: React.FC<WizardStep2PageProps> = ({
           `${formData.companyName} (${new Intl.NumberFormat('vi-VN').format(formData.totalIncome)} VNĐ)`
         );
       } else {
-        // Thêm nguồn thu nhập mới
         await addIncomeSource({
           profileId: targetProfileId,
           category,
           payerName: formData.companyName,
           payerMst: formData.taxCode,
+          contractTitle,
+          withholdingRate,
+          workingMonthsCount,
+          periodStartDate: formData.periodStartDate,
+          periodEndDate: formData.periodEndDate,
+          isActiveInDecember: formData.isActiveInDecember,
           totalIncomeGross: formData.totalIncome,
           totalTaxableIncome: formData.totalIncome,
           taxWithheld: formData.taxWithheld,
           insuranceDeduction: formData.category === 'labor' ? (formData.insuranceDeduction || 0) : 0,
           applyPersonalDeduction: formData.applyPersonalDeduction,
+          personalDeductionMonths,
+          eCertificateCode: pendingCertificateDocId || undefined,
         });
 
         toast.success(
@@ -238,9 +370,11 @@ export const WizardStep2Page: React.FC<WizardStep2PageProps> = ({
       setIsIncomeModalOpen(false);
       setEditingSource(null);
       setModalInitialData(null);
+      setPendingCertificateDocId(null);
     } catch (err: unknown) {
       console.error('Lỗi lưu nguồn thu nhập:', err);
-      toast.error('Không thể lưu nguồn thu nhập.', 'Vui lòng kiểm tra lại thông tin.');
+      const msg = err instanceof Error ? err.message : 'Vui lòng kiểm tra lại thông tin.';
+      toast.error('Không thể lưu nguồn thu nhập.', msg);
     }
   };
 
@@ -299,9 +433,42 @@ export const WizardStep2Page: React.FC<WizardStep2PageProps> = ({
                 onScanSuccess={handleOcrScanSuccess}
                 onViewScan={(ext) => handleViewScan(undefined, ext)}
                 onOpenMobileCamera={() => {
-                  alert('Vui lòng quét mã QR trên màn hình bằng ứng dụng eTax Mobile');
+                  toast.info(
+                    'Đồng bộ trực tiếp eTax Mobile đang được phát triển',
+                    'Vui lòng chọn ảnh hoặc tệp PDF chứng từ từ thiết bị qua nút "Chọn file PDF/Ảnh từ máy tính".'
+                  );
                 }}
                 onEditExtracted={handleOcrScanSuccess}
+              />
+
+              <UploadedDocumentsList
+                isProfileLocked={isProfileLocked}
+                onViewDocument={(doc: TaxDocumentDto) => {
+                  setScanModalProps({
+                    fileName: doc.fileName,
+                    payerName: doc.extractedData?.issuer_name || '',
+                    payerMst: doc.extractedData?.tax_code_issuer || '',
+                    grossIncome: Number(doc.extractedData?.gross_income || 0),
+                    taxWithheld: Number(doc.extractedData?.tax_deducted || 0),
+                    fileUrl: doc.fileUrl,
+                    mimeType: doc.mimeType,
+                    documentId: doc.id,
+                    extractedData: doc.extractedData
+                  });
+                  setIsViewScanOpen(true);
+                }}
+                onDocumentDeleted={(deletedDoc: TaxDocumentDto) => {
+                  if (
+                    lastUploadedResult?.documentId === deletedDoc.id ||
+                    documents.length <= 1
+                  ) {
+                    setLastUploadedResult(null);
+                  }
+                  if (scanModalProps.documentId === deletedDoc.id) {
+                    setIsViewScanOpen(false);
+                    setScanModalProps({});
+                  }
+                }}
               />
 
               {/* Section: Danh mục nguồn thu nhập */}
@@ -333,37 +500,44 @@ export const WizardStep2Page: React.FC<WizardStep2PageProps> = ({
                     <p className="text-xs text-slate-500 max-w-sm mt-1 mb-5 leading-relaxed">
                       Hãy tải lên chứng từ khấu trừ thuế TNCN hoặc bấm thêm nguồn thu nhập từ Hợp đồng lao động, vãng lai để hệ thống tính toán chi tiết.
                     </p>
-                    <button
-                      type="button"
-                      onClick={handleOpenAddManual}
-                      className="bg-[#046a4e] hover:bg-[#03543e] active:scale-[0.99] text-white text-xs font-semibold px-4 py-2.5 rounded-xl shadow-xs flex items-center gap-1.5 cursor-pointer transition-all"
-                    >
-                      <Plus className="w-4 h-4" />
-                      <span>+ Thêm nguồn thu nhập đầu tiên</span>
-                    </button>
+                    {!isProfileLocked ? (
+                      <button
+                        type="button"
+                        onClick={handleOpenAddManual}
+                        className="bg-[#046a4e] hover:bg-[#03543e] active:scale-[0.99] text-white text-xs font-semibold px-4 py-2.5 rounded-xl shadow-xs flex items-center gap-1.5 cursor-pointer transition-all"
+                      >
+                        <Plus className="w-4 h-4" />
+                        <span>+ Thêm nguồn thu nhập đầu tiên</span>
+                      </button>
+                    ) : (
+                      <span className="text-xs font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-3 py-1.5 rounded-xl">
+                        Hồ sơ kỳ này đã nộp chính thức — không thể chỉnh sửa
+                      </span>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-3.5">
-                    {/* Render dynamic list of cards from PostgreSQL */}
                     {incomeSources.map((source) => (
                       <IncomeSourceItemCard
                         key={source.id}
                         source={source}
+                        isReadOnly={isProfileLocked}
                         onEdit={handleOpenEdit}
                         onDelete={handleDeleteSource}
                         onViewScan={() => handleViewScan(source)}
                       />
                     ))}
 
-                    {/* Add Manual Source Button */}
-                    <button
-                      type="button"
-                      onClick={handleOpenAddManual}
-                      className="w-full bg-white hover:bg-slate-50 border-2 border-dashed border-slate-200 hover:border-emerald-400 text-slate-700 hover:text-[#046a4e] text-xs font-semibold py-3 px-4 rounded-2xl transition-all shadow-2xs flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <Plus className="w-4 h-4 text-[#046a4e]" />
-                      <span>Thêm nguồn thu nhập thủ công (Hợp đồng khác / Cho thuê tài sản / Đầu tư vốn)</span>
-                    </button>
+                    {!isProfileLocked && (
+                      <button
+                        type="button"
+                        onClick={handleOpenAddManual}
+                        className="w-full bg-white hover:bg-slate-50 border-2 border-dashed border-slate-200 hover:border-emerald-400 text-slate-700 hover:text-[#046a4e] text-xs font-semibold py-3 px-4 rounded-2xl transition-all shadow-2xs flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4 text-[#046a4e]" />
+                        <span>Thêm nguồn thu nhập thủ công (Hợp đồng khác / Cho thuê tài sản / Đầu tư vốn)</span>
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -397,6 +571,8 @@ export const WizardStep2Page: React.FC<WizardStep2PageProps> = ({
           setModalInitialData(null);
         }}
         initialData={modalInitialData}
+        existingPersonalDeductionSources={existingPersonalDeductionSources}
+        isReadOnly={isProfileLocked}
         onSave={handleSaveIncome}
       />
 

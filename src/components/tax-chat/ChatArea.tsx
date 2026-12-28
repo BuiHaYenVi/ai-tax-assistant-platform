@@ -54,27 +54,29 @@ function isValidLegalReference(ref: string): boolean {
   const trimmed = ref.trim();
   if (/^[A-Z0-9_]{3,}$/.test(trimmed)) return false;
   if (/^(TEST|DOC|CHUNK|INTERNAL|TEMP|MOCK|FILE|LUAT_THUC_TAP)/i.test(trimmed)) return false;
-  return /^(Thông tư|Nghị quyết|Nghị định|Luật|Quyết định|Pháp lệnh)(?:[\s0-9\/\.-]|$)/i.test(trimmed);
+  if (/^(?:Thông tư|Nghị quyết|Nghị định|Luật|Quyết định|Pháp lệnh|Văn bản hợp nhất)(?:\s+[0-9A-ZĐ]|$)/i.test(trimmed)) {
+    return true;
+  }
+  return /^\d{1,4}\/(?:\d{4}\/[A-ZĐ0-9-]+|VBHN-[A-Z0-9-]+)$/i.test(trimmed);
 }
 
-/**
- * Trích xuất căn cứ pháp lý từ nội dung câu trả lời
- */
 function extractLegalReferences(text: string): string[] {
   const matches = new Set<string>();
   const patterns = [
-    /Thông tư\s+\d+[\/\w\.-]*/gi,
-    /Nghị quyết\s+\d+[\/\w\.-]*/gi,
-    /Nghị định\s+\d+[\/\w\.-]*/gi,
-    /Luật\s+[\w\s]{2,30}(?:TNCN|QLT|\d{4}|\d+\/\d+[\/\w\.-]*)/gi,
-    /Quyết định\s+\d+[\/\w\.-]*/gi,
+    /Thông tư\s+(?:số\s+)?\d+[\/\wĐđ\.-]*/g,
+    /Nghị quyết\s+(?:số\s+)?\d+[\/\wĐđ\.-]*/g,
+    /Nghị định\s+(?:số\s+)?\d+[\/\wĐđ\.-]*/g,
+    /Văn bản hợp nhất\s+(?:số\s+)?\d+[\/\wĐđ\.-]*/g,
+    /Luật\s+(?:Thuế\s+TNCN(?:\s*\d+\/\d+[\/\wĐđ\.-]*)?|Thuế\s+thu\s+nhập\s+cá\s+nhân(?:\s*\d+\/\d+[\/\wĐđ\.-]*)?|Quản\s+lý\s+thuế(?:\s*(?:số\s+)?\d+[\/\wĐđ\.-]*)?|BHXH(?:\s*\d+[\/\wĐđ\.-]*)?|\d{1,4}\/\d{4}\/[A-ZĐ0-9-]+)/g,
+    /Quyết định\s+(?:số\s+)?\d+[\/\wĐđ\.-]*/g,
+    /\b\d{1,4}\/(?:\d{4}\/[A-ZĐ0-9-]+|VBHN-[A-Z0-9-]+)\b/g,
   ];
 
   for (const regex of patterns) {
     const found = text.match(regex);
     if (found) {
-      found.slice(0, 3).forEach((item) => {
-        const clean = item.trim();
+      found.slice(0, 4).forEach((item) => {
+        const clean = item.replace(/\s+số\s+/i, ' ').trim();
         if (isValidLegalReference(clean)) {
           matches.add(clean);
         }
@@ -82,11 +84,7 @@ function extractLegalReferences(text: string): string[] {
     }
   }
 
-  if (matches.size === 0) {
-    return ['Thông tư 111/2013/TT-BTC', 'Nghị quyết 954/2020/UBTVQH14', 'Nghị định 126/2020/NĐ-CP'];
-  }
-
-  return Array.from(matches).filter(isValidLegalReference).slice(0, 4);
+  return Array.from(matches).filter(isValidLegalReference).slice(0, 5);
 }
 
 /**

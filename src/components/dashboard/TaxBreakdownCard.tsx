@@ -3,15 +3,39 @@ import { TrendingUp, ChevronRight } from 'lucide-react';
 import { useTaxFiling } from '../../contexts/TaxFilingContext';
 import { adminApi } from '../../services/admin.api';
 import type { DynamicTaxBracket } from '../../types/business.types';
-import { resolveProfileObligation } from '../../utils/taxSettlementUtils';
+import {
+  resolveProfileObligation,
+  resolvePersonalUnitRate,
+  calculateEligibleDependentDeduction,
+} from '../../utils/taxSettlementUtils';
 
 interface TaxBreakdownCardProps {
   onShowFullBrackets?: () => void;
 }
 
+const LEGACY_2025_BRACKETS: DynamicTaxBracket[] = [
+  { bracket: 1, min: 0, max: 5000000, rate: 5 },
+  { bracket: 2, min: 5000000, max: 10000000, rate: 10 },
+  { bracket: 3, min: 10000000, max: 18000000, rate: 15 },
+  { bracket: 4, min: 18000000, max: 32000000, rate: 20 },
+  { bracket: 5, min: 32000000, max: 52000000, rate: 25 },
+  { bracket: 6, min: 52000000, max: 80000000, rate: 30 },
+  { bracket: 7, min: 80000000, max: null, rate: 35 },
+];
+
+const DEFAULT_2026_BRACKETS: DynamicTaxBracket[] = [
+  { bracket: 1, min: 0, max: 10000000, rate: 5 },
+  { bracket: 2, min: 10000000, max: 30000000, rate: 10 },
+  { bracket: 3, min: 30000000, max: 60000000, rate: 20 },
+  { bracket: 4, min: 60000000, max: 100000000, rate: 30 },
+  { bracket: 5, min: 100000000, max: null, rate: 35 },
+];
+
 export const TaxBreakdownCard: React.FC<TaxBreakdownCardProps> = ({ onShowFullBrackets }) => {
-  const { activeProfile, dependents } = useTaxFiling();
-  const [brackets, setBrackets] = useState<DynamicTaxBracket[]>([]);
+  const { activeProfile, selectedTaxYear, dependents } = useTaxFiling();
+  const [brackets, setBrackets] = useState<DynamicTaxBracket[]>(DEFAULT_2026_BRACKETS);
+  const [publicPersonalMonthly, setPublicPersonalMonthly] = useState<number>(15500000);
+  const [publicDependentMonthly, setPublicDependentMonthly] = useState<number>(6200000);
 
   useEffect(() => {
     let isMounted = true;
@@ -20,6 +44,14 @@ export const TaxBreakdownCard: React.FC<TaxBreakdownCardProps> = ({ onShowFullBr
         const loaded = res?.data?.progressiveTaxBrackets || (res as any)?.progressiveTaxBrackets;
         if (isMounted && loaded && Array.isArray(loaded) && loaded.length > 0) {
           setBrackets(loaded);
+        }
+        if (isMounted && res?.data) {
+          if (res.data.personalDeductionMonthly) {
+            setPublicPersonalMonthly(Number(res.data.personalDeductionMonthly));
+          }
+          if (res.data.dependentDeductionMonthly) {
+            setPublicDependentMonthly(Number(res.data.dependentDeductionMonthly));
+          }
         }
       })
       .catch((err) => {
@@ -30,23 +62,25 @@ export const TaxBreakdownCard: React.FC<TaxBreakdownCardProps> = ({ onShowFullBr
     };
   }, []);
 
-  const b1 = brackets.find(b => b.bracket === 1);
-  const rateB1 = b1 ? b1.rate : 5;
-  const maxYearB1 = b1 && b1.max !== null ? b1.max * 12 : 60000000;
-
-  const b2 = brackets.find(b => b.bracket === 2);
-  const rateB2 = b2 ? b2.rate : 10;
-  const maxYearB2 = b2 && b2.max !== null ? b2.max * 12 : 120000000;
-
-  const b3 = brackets.find(b => b.bracket === 3);
-  const rateB3 = b3 ? b3.rate : 15;
-  const maxYearB3 = b3 && b3.max !== null ? b3.max * 12 : 216000000;
-
   const financial = activeProfile?.financialSummary;
+  const taxYear = Number(activeProfile?.taxYear || selectedTaxYear || new Date().getFullYear());
+  const isLegacyYear = taxYear <= 2025;
+  const effectiveBrackets = isLegacyYear
+    ? LEGACY_2025_BRACKETS
+    : brackets.length > 0
+      ? brackets
+      : DEFAULT_2026_BRACKETS;
+  const depSummary = calculateEligibleDependentDeduction(
+    dependents,
+    taxYear,
+    publicDependentMonthly,
+    activeProfile?.id
+  );
 
   const totalTaxableIncome = financial?.totalTaxableIncome ?? 0;
-  const personalDeduction = financial?.personalDeductionAmount ?? 132000000;
-  const dependentDeduction = financial?.dependentDeductionAmount ?? (dependents.length * 52800000);
+  const personalDeduction =
+    financial?.personalDeductionAmount ?? resolvePersonalUnitRate(taxYear, publicPersonalMonthly) * 12;
+  const dependentDeduction = financial?.dependentDeductionAmount ?? depSummary.totalDeduction;
   const insuranceDeduction = financial?.insuranceDeductionAmount ?? 0;
   const totalDeductions = personalDeduction + dependentDeduction + insuranceDeduction + (financial?.charityDeductionAmount ?? 0);
   const taxableIncome = financial?.assessableIncome ?? Math.max(0, totalTaxableIncome - totalDeductions);
@@ -69,7 +103,7 @@ export const TaxBreakdownCard: React.FC<TaxBreakdownCardProps> = ({ onShowFullBr
             </h2>
           </div>
           <span className="text-[11px] text-slate-400 font-mono uppercase bg-slate-100 px-2 py-0.5 rounded">
-            TNCN-{activeProfile?.taxYear || 2025}
+            TNCN-{taxYear}
           </span>
         </div>
 
@@ -108,33 +142,38 @@ export const TaxBreakdownCard: React.FC<TaxBreakdownCardProps> = ({ onShowFullBr
         {/* Mini Progressive Tax Brackets Preview */}
         <div className="bg-slate-50/80 rounded-xl p-3 border border-slate-100 space-y-2 mt-1">
           <div className="flex items-center justify-between text-[11px] text-slate-500 font-medium">
-            <span>Biểu thuế lũy tiến:</span>
+            <span>Biểu thuế lũy tiến ({effectiveBrackets.length} bậc):</span>
             <span className="text-emerald-700 font-semibold">Theo Luật Thuế TNCN</span>
           </div>
 
           <div className="space-y-1.5 text-[11px]">
-            <div className="flex items-center justify-between">
-              <span className="text-slate-600">Bậc 1 (Đến {formatVND(maxYearB1 / 1000000)}tr/năm - {rateB1}%):</span>
-              <span className="font-mono font-medium text-slate-800">
-                {formatVND(Math.min(taxableIncome, maxYearB1) * (rateB1 / 100))} đ
-              </span>
-            </div>
-            {taxableIncome > maxYearB1 && (
-              <div className="flex items-center justify-between">
-                <span className="text-slate-600">Bậc 2 ({formatVND(maxYearB1 / 1000000)}tr - {formatVND(maxYearB2 / 1000000)}tr - {rateB2}%):</span>
-                <span className="font-mono font-medium text-slate-800">
-                  {formatVND(Math.min(Math.max(0, taxableIncome - maxYearB1), maxYearB2 - maxYearB1) * (rateB2 / 100))} đ
-                </span>
-              </div>
-            )}
-            {taxableIncome > maxYearB2 && (
-              <div className="flex items-center justify-between">
-                <span className="text-slate-600">Bậc 3 ({formatVND(maxYearB2 / 1000000)}tr - {formatVND(maxYearB3 / 1000000)}tr - {rateB3}%):</span>
-                <span className="font-mono font-medium text-slate-800">
-                  {formatVND(Math.min(Math.max(0, taxableIncome - maxYearB2), maxYearB3 - maxYearB2) * (rateB3 / 100))} đ
-                </span>
-              </div>
-            )}
+            {effectiveBrackets.map((b) => {
+              const minYear = b.min * 12;
+              const maxYear = b.max !== null ? b.max * 12 : null;
+              const inBracket =
+                maxYear !== null
+                  ? Math.min(Math.max(0, taxableIncome - minYear), maxYear - minYear)
+                  : Math.max(0, taxableIncome - minYear);
+              if (b.bracket > 1 && taxableIncome <= minYear) {
+                return null;
+              }
+              const rangeLabel =
+                minYear === 0 && maxYear !== null
+                  ? `Đến ${formatVND(maxYear / 1000000)}tr/năm`
+                  : maxYear !== null
+                    ? `${formatVND(minYear / 1000000)}tr - ${formatVND(maxYear / 1000000)}tr`
+                    : `Trên ${formatVND(minYear / 1000000)}tr`;
+              return (
+                <div key={b.bracket} className="flex items-center justify-between">
+                  <span className="text-slate-600">
+                    Bậc {b.bracket} ({rangeLabel} - {b.rate}%):
+                  </span>
+                  <span className="font-mono font-medium text-slate-800">
+                    {formatVND(inBracket * (b.rate / 100))} đ
+                  </span>
+                </div>
+              );
+            })}
           </div>
 
           <div className="pt-2 border-t border-slate-200/60 flex items-center justify-between text-xs font-semibold">

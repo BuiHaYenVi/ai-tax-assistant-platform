@@ -128,14 +128,15 @@ async function runChatStreamTests() {
   assert.strictEqual(isValidLegalReference('Thông tư 111/2013/TT-BTC'), true, 'Thông tư 111 phải hợp lệ');
   assert.strictEqual(isValidLegalReference('Nghị quyết 954/2020/UBTVQH14'), true, 'Nghị quyết 954 phải hợp lệ');
 
-  const textWithMixed = 'Căn cứ theo Thông tư 80/2021/TT-BTC và Luật Thuế TNCN.';
-  const dirtyRag = ['LUAT_THUC_TAP_2026', 'TEST_INTERNAL', 'Thông tư 111/2013/TT-BTC'];
+  const textWithMixed = 'Căn cứ theo Thông tư 80/2021/TT-BTC và Thông tư 111/2013/TT-BTC.';
+  const dirtyRag = ['LUAT_THUC_TAP_2026', 'TEST_INTERNAL', 'Thông tư 111/2013/TT-BTC', 'Nghị định 253/2026/NĐ-CP'];
   const cleanedRefs = taxBotService.extractLegalReferences(textWithMixed, dirtyRag);
 
   assert.ok(!cleanedRefs.includes('LUAT_THUC_TAP_2026'), 'Không được chứa LUAT_THUC_TAP_2026');
   assert.ok(!cleanedRefs.includes('TEST_INTERNAL'), 'Không được chứa TEST_INTERNAL');
-  assert.ok(cleanedRefs.includes('Thông tư 111/2013/TT-BTC'), 'Phải giữ lại Thông tư 111');
+  assert.ok(cleanedRefs.includes('Thông tư 111/2013/TT-BTC'), 'Phải giữ lại Thông tư 111 được trích dẫn');
   assert.ok(cleanedRefs.some((r) => r.includes('80/2021')), 'Phải trích xuất được Thông tư 80');
+  assert.ok(!cleanedRefs.some((r) => r.includes('253/2026')), 'Không được kèm RAG ref không được nhắc tới');
   console.log('  ✅ [PASS] Đã lọc sạch 100% mã kỹ thuật nội bộ, bảo toàn các văn bản pháp quy chuẩn');
   passedCount++;
 

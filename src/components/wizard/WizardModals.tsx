@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { 
   X, 
   FileText, 
@@ -7,6 +7,10 @@ import {
   ExternalLink 
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { useTaxFiling } from '../../contexts/TaxFilingContext';
+import { documentApi } from '../../services/document.api';
+import { adminApi } from '../../services/admin.api';
+import { resolvePersonalUnitRate } from '../../utils/taxSettlementUtils';
 
 interface BaseModalProps {
   isOpen: boolean;
@@ -87,12 +91,11 @@ export interface ViewScanModalProps {
 export const ViewScanModal: React.FC<ViewScanModalProps> = ({
   isOpen,
   onClose,
-  fileName = 'Chung_Tu_Khau_Tru.pdf',
+  fileName = '',
   payerName = '',
   payerMst = '',
   grossIncome = 0,
   taxWithheld = 0,
-  fileUrl,
   previewUrl,
   mimeType,
   documentId,
@@ -100,34 +103,89 @@ export const ViewScanModal: React.FC<ViewScanModalProps> = ({
 }) => {
   const { user } = useAuth();
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
+  const [blobUrl, setBlobUrl] = useState<string>('');
+  const [xmlText, setXmlText] = useState<string>('');
+  const [isLoadingFile, setIsLoadingFile] = useState<boolean>(false);
+  const [fileLoadError, setFileLoadError] = useState<string | null>(null);
   const formatCurrency = (val: number) => new Intl.NumberFormat('vi-VN').format(val);
 
-  const apiBase = (import.meta.env.VITE_API_URL || 'http://localhost:5000').replace(/\/api\/?$/, '');
-  let effectiveUrl = previewUrl || '';
-  if (!effectiveUrl && fileUrl) {
-    effectiveUrl = fileUrl.startsWith('http') ? fileUrl : `${apiBase}${fileUrl.startsWith('/') ? '' : '/'}${fileUrl}`;
-  } else if (!effectiveUrl && documentId) {
-    effectiveUrl = `${apiBase}/api/documents/${documentId}/file`;
-  }
+  const isXml = (mimeType && mimeType.toLowerCase().includes('xml')) ||
+                Boolean(fileName && /\.xml$/i.test(fileName));
+
+  useEffect(() => {
+    if (!isOpen) {
+      setFileLoadError(null);
+      setIsLoadingFile(false);
+      setXmlText('');
+      return;
+    }
+    if (previewUrl) {
+      setBlobUrl(previewUrl);
+      setFileLoadError(null);
+      setXmlText('');
+      return;
+    }
+    if (!documentId) {
+      setBlobUrl('');
+      setFileLoadError(null);
+      setXmlText('');
+      return;
+    }
+    let active = true;
+    let createdUrl = '';
+    setIsLoadingFile(true);
+    setFileLoadError(null);
+    setXmlText('');
+    documentApi.getDocumentFileBlob(documentId)
+      .then(async (blob) => {
+        if (!active) return;
+        createdUrl = URL.createObjectURL(blob);
+        setBlobUrl(createdUrl);
+        if (isXml) {
+          const text = await blob.text();
+          if (active) setXmlText(text);
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setBlobUrl('');
+        setXmlText('');
+        setFileLoadError('Không tìm thấy tệp tin vật lý trong kho lưu trữ bảo mật cho bản ghi này.');
+      })
+      .finally(() => {
+        if (active) setIsLoadingFile(false);
+      });
+
+    return () => {
+      active = false;
+      if (createdUrl) {
+        URL.revokeObjectURL(createdUrl);
+      }
+    };
+  }, [isOpen, documentId, previewUrl, isXml]);
+
+  const effectiveUrl = previewUrl || blobUrl;
 
   const isImage = (mimeType && mimeType.startsWith('image/')) || 
-                  /\.(jpg|jpeg|png|webp)$/i.test(fileName || '') || 
-                  Boolean(effectiveUrl && !fileName?.toLowerCase().endsWith('.pdf') && (effectiveUrl.startsWith('blob:') || effectiveUrl.match(/\.(jpg|jpeg|png)$/i)));
-  const isPdf = mimeType === 'application/pdf' || (fileName && fileName.toLowerCase().endsWith('.pdf'));
+                  /\.(jpg|jpeg|png|webp)$/i.test(fileName || '');
+  const isPdf = mimeType === 'application/pdf' || Boolean(fileName && fileName.toLowerCase().endsWith('.pdf'));
 
   return (
     <WizardBaseModal 
       isOpen={isOpen} 
       onClose={onClose} 
-      title={`Xem tệp chứng từ gốc: ${fileName}`}
+      title={fileName ? `Xem tệp chứng từ gốc: ${fileName}` : 'Chi tiết chứng từ & đối soát'}
       maxWidth="max-w-2xl"
     >
       <div className="space-y-4 text-xs">
-        {/* 1. Vùng hiển thị trực quan tệp scan gốc */}
-        {effectiveUrl ? (
+        {isLoadingFile ? (
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-6 text-center text-slate-600">
+            <span>Đang tải tệp chứng từ từ kho lưu trữ bảo mật...</span>
+          </div>
+        ) : effectiveUrl ? (
           <div className="rounded-xl border border-slate-200 overflow-hidden bg-slate-900/5">
             <div className="bg-slate-100 px-3 py-1.5 border-b border-slate-200 flex items-center justify-between text-[11px] text-slate-600">
-              <span className="font-semibold truncate max-w-[320px]">Tệp hiển thị: {fileName}</span>
+              <span className="font-semibold truncate max-w-[320px]">Tệp hiển thị: {fileName || 'Chứng từ'}</span>
               <a
                 href={effectiveUrl}
                 target="_blank"
@@ -146,7 +204,6 @@ export const ViewScanModal: React.FC<ViewScanModalProps> = ({
                   alt={fileName}
                   className="max-h-[360px] max-w-full object-contain rounded-lg shadow-xs"
                   onError={(e) => {
-                    console.warn('Không tải được ảnh từ đường dẫn:', effectiveUrl);
                     (e.target as HTMLElement).style.display = 'none';
                   }}
                 />
@@ -159,6 +216,10 @@ export const ViewScanModal: React.FC<ViewScanModalProps> = ({
                   className="w-full h-full border-0"
                 />
               </div>
+            ) : isXml && xmlText ? (
+              <div className="bg-slate-900 text-emerald-300 font-mono text-[11px] p-3.5 max-h-[380px] overflow-auto">
+                <pre className="whitespace-pre-wrap break-all">{xmlText}</pre>
+              </div>
             ) : (
               <div className="p-6 text-center text-slate-500">
                 <FileText className="w-10 h-10 mx-auto text-slate-400 mb-2" />
@@ -169,9 +230,9 @@ export const ViewScanModal: React.FC<ViewScanModalProps> = ({
         ) : (
           <div className="bg-slate-50 border border-slate-200 rounded-xl p-5 text-center">
             <FileText className="w-10 h-10 text-slate-400 mx-auto mb-2" />
-            <h4 className="font-bold text-slate-900 text-sm">{fileName || 'Tài liệu chứng từ'}</h4>
+            <h4 className="font-bold text-slate-900 text-sm">{fileName || 'Chưa có tệp chứng từ đính kèm'}</h4>
             <p className="text-slate-500 text-[11px] mt-1">
-              Đang đối soát số liệu bóc tách được từ tệp chứng từ này.
+              {fileLoadError || 'Nguồn thu nhập này chưa đính kèm tệp PDF/Ảnh chứng từ gốc từ kho lưu trữ.'}
             </p>
           </div>
         )}
@@ -230,20 +291,43 @@ export const ViewScanModal: React.FC<ViewScanModalProps> = ({
   );
 };
 
-// 3. Modal Kiểm tra Rule Engine Bước 3
 export const RuleEngineCheckModal: React.FC<{ isOpen: boolean; onClose: () => void }> = ({
   isOpen,
   onClose
 }) => {
+  const { activeProfile, selectedTaxYear, incomeSources, documents, dependents } = useTaxFiling();
+  const [personalMonthlyConfig, setPersonalMonthlyConfig] = useState<number>(15500000);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let mounted = true;
+    adminApi.getPublicSettings()
+      .then((res) => {
+        if (mounted && res.success && res.data?.personalDeductionMonthly) {
+          setPersonalMonthlyConfig(Number(res.data.personalDeductionMonthly));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, [isOpen]);
+
+  const taxYear = activeProfile?.taxYear ?? selectedTaxYear ?? new Date().getFullYear();
+  const personalMonthly = resolvePersonalUnitRate(taxYear, personalMonthlyConfig);
+  const verifiedDocsCount = documents.filter((d) => d.verificationStatus !== 'unverified').length;
+  const personalClaimCount = incomeSources.filter((s) => s.applyPersonalDeduction).length;
+  const bracketsLabel = taxYear <= 2025 ? '7 bậc (5%–35%)' : '5 bậc (5%–35%)';
+
   return (
-    <WizardBaseModal isOpen={isOpen} onClose={onClose} title="Chạy Rule Engine &amp; So khớp CSDL Tổng Cục Thuế">
+    <WizardBaseModal isOpen={isOpen} onClose={onClose} title={`Tổng quan đối soát & Công thức tính thuế (${taxYear})`}>
       <div className="space-y-4 text-xs">
         <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 flex items-start gap-2.5">
           <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
           <div>
-            <h4 className="font-bold text-emerald-950">Kiểm tra hợp lệ 100%</h4>
+            <h4 className="font-bold text-emerald-950">Dữ liệu đồng bộ trực tiếp từ PostgreSQL</h4>
             <p className="text-emerald-800 text-[11px] mt-0.5 leading-relaxed">
-              Dữ liệu thu nhập từ Công ty ABC và Hợp đồng Freelance đã được đối soát thành công, không phát hiện trùng lặp mã chứng từ hoặc khai sai mức giảm trừ.
+              Kỳ quyết toán {taxYear} đang ghi nhận {incomeSources.length} nguồn thu nhập, {documents.length} chứng từ ({verifiedDocsCount} đã đối soát) và {dependents.length} người phụ thuộc.
             </p>
           </div>
         </div>
@@ -251,33 +335,27 @@ export const RuleEngineCheckModal: React.FC<{ isOpen: boolean; onClose: () => vo
         <div className="space-y-2 border border-slate-200 rounded-xl p-3 bg-white text-[11px]">
           <div className="flex items-center gap-2 text-slate-700">
             <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-            <span>Chứng từ khấu trừ e-Chungtu đã được cấp mã hợp lệ CQT</span>
+            <span>Biểu thuế áp dụng: Lũy tiến từng phần {bracketsLabel}</span>
           </div>
           <div className="flex items-center gap-2 text-slate-700">
             <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-            <span>Mức giảm trừ bản thân 11tr/tháng áp dụng đúng 01 đơn vị</span>
+            <span>
+              Giảm trừ bản thân: {new Intl.NumberFormat('vi-VN').format(personalMonthly)} đ/tháng (đang bật tại {personalClaimCount} nguồn)
+            </span>
           </div>
           <div className="flex items-center gap-2 text-slate-700">
             <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-            <span>Đủ điều kiện xuất XML nộp qua cổng Thuế điện tử eTax</span>
+            <span>Chuyển sang Bước 3 để chạy đầy đủ 15 quy tắc Rule Engine trước khi xuất XML 02/QTT-TNCN</span>
           </div>
         </div>
 
         <div className="flex justify-end gap-2 pt-1 border-t border-slate-100">
           <button
+            type="button"
             onClick={onClose}
-            className="px-3.5 py-2 border border-slate-200 text-slate-600 rounded-xl hover:bg-slate-50 font-medium cursor-pointer"
-          >
-            Đóng
-          </button>
-          <button
-            onClick={() => {
-              alert('Đang tiến hành tạo tờ khai Quyết toán thuế 02/QTT-TNCN và mã hồ sơ eTax Mobile...');
-              onClose();
-            }}
             className="px-4 py-2 bg-[#046a4e] text-white font-semibold rounded-xl hover:bg-[#03543e] cursor-pointer"
           >
-            Tiến hành Xuất hồ sơ
+            Đã hiểu &amp; Đóng
           </button>
         </div>
       </div>

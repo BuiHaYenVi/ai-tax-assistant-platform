@@ -83,13 +83,15 @@ export class ApiClientError extends Error {
   public readonly isNetworkError: boolean;
   public readonly isAuthError: boolean;
   public readonly originalError?: unknown;
+  public readonly data?: unknown;
 
   constructor(
     message: string,
     statusCode: number = 500,
     errorCode: string = ApiErrorCode.UNKNOWN_ERROR,
     errors?: ApiErrorDetail[],
-    originalError?: unknown
+    originalError?: unknown,
+    data?: unknown
   ) {
     super(message);
     this.name = 'ApiClientError';
@@ -97,6 +99,7 @@ export class ApiClientError extends Error {
     this.errorCode = errorCode;
     this.errors = errors;
     this.originalError = originalError;
+    this.data = data;
     this.isNetworkError = statusCode === 0 || errorCode === ApiErrorCode.NETWORK_ERROR || errorCode === ApiErrorCode.TIMEOUT_ERROR;
     this.isAuthError = statusCode === 401;
 

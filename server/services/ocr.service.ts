@@ -29,195 +29,35 @@ export interface IOcrEngine {
  */
 export class MockOcrEngine implements IOcrEngine {
   public async extractData(
-    filePath: string,
+    _filePath: string,
     originalFileName: string,
-    mimeType: string,
-    docType: DocumentType
+    _mimeType: string,
+    _docType: DocumentType
   ): Promise<ExtractedOcrData> {
-    const fileNameLower = originalFileName.toLowerCase();
-
-    // 1. Kịch bản tệp chất lượng thấp / mờ nhòe (Mô phỏng confidence thấp < 0.85)
-    if (
-      fileNameLower.includes('mo') ||
-      fileNameLower.includes('noisy') ||
-      fileNameLower.includes('blur') ||
-      fileNameLower.includes('low_res')
-    ) {
-      return {
-        tax_code_issuer: '0312999888',
-        issuer_name: 'Công ty TNHH Dịch vụ Thương mại Khang Thịnh',
-        document_number: 'CT03/2024/KT01',
-        serial_number: '2C24TTC',
-        gross_income: 75000000,
-        tax_deducted: 7500000,
-        tax_year: 2024,
-        confidence_score: 0.76, // < 0.85
-        needs_manual_review: true,
-        raw_text:
-          'CHỨNG TỪ KHẤU TRỪ THUẾ THU NHẬP CÁ NHÂN... Đơn vị chi trả: Công ty Khang Thịnh... [Chữ mờ khó đọc]',
-      };
-    }
-
-    // 2. Kịch bản Chứng minh Người phụ thuộc (CCCD / Giấy khai sinh)
-    if (docType === DocumentType.DEPENDENT_PROOF || fileNameLower.includes('cccd') || fileNameLower.includes('birth')) {
-      return {
-        tax_code_issuer: '8091234567',
-        issuer_name: 'Cục Cảnh sát Quản lý hành chính về trật tự xã hội (C06)',
-        document_number: '019283748201',
-        serial_number: 'CCCD-CHIP',
-        gross_income: 0,
-        tax_deducted: 0,
-        tax_year: new Date().getFullYear(),
-        confidence_score: 0.98,
-        needs_manual_review: false,
-        raw_text:
-          'CĂN CƯỚC CÔNG DÂN... Họ và tên: TRẦN THỊ MAI... Ngày sinh: 12/05/1958... Nơi thường trú: TP. Hồ Chí Minh.',
-        signer_info: {
-          organization: 'Cục Cảnh sát QLHC về TTXH',
-          serial: 'CA-BCA-2024',
-          is_valid: true,
-        },
-      };
-    }
-
-    // 3. Kịch bản Chứng từ khấu trừ ABC (Khớp với dữ liệu mẫu trên UI / mockWizardStep2)
-    if (fileNameLower.includes('abc')) {
-      return {
-        tax_code_issuer: '0312345678',
-        issuer_name: 'Công ty Cổ phần Công nghệ ABC',
-        document_number: 'CT01/2024/ABC89',
-        serial_number: '1C24TTC',
-        gross_income: 180000000,
-        tax_deducted: 14200000,
-        tax_year: 2024,
-        confidence_score: 0.99,
-        needs_manual_review: false,
-        employee_name: 'NGUYỄN HOÀNG NAM',
-        employee_tax_code: '8492019482',
-        employee_cccd: '079090001234',
-        employee_address: '123 Nguyễn Thị Minh Khai, Phường Bến Thành, Quận 1, TP. Hồ Chí Minh',
-        employee_phone: '0909123456',
-        employee_tax_code_or_cccd: '8492019482',
-        taxpayer_info: {
-          fullName: 'NGUYỄN HOÀNG NAM',
-          mst: '8492019482',
-          cccd: '079090001234',
-          address: '123 Nguyễn Thị Minh Khai, Phường Bến Thành, Quận 1, TP. Hồ Chí Minh',
-          phone: '0909123456',
-        },
-        raw_text:
-          'CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM\nCHỨNG TỪ KHẤU TRỪ THUẾ THU NHẬP CÁ NHÂN ĐIỆN TỬ\nMẫu số: 02/QTT-TNCN\nKý hiệu: 1C24TTC - Số: CT01/2024/ABC89\nTổ chức chi trả: Công ty Cổ phần Công nghệ ABC\nMã số thuế: 0312345678\nNgười nộp thuế: NGUYỄN HOÀNG NAM\nMã số thuế cá nhân: 8492019482\nSố CCCD: 079090001234\nĐịa chỉ: 123 Nguyễn Thị Minh Khai, Quận 1, TP. Hồ Chí Minh\nTổng thu nhập chịu thuế đã chi trả: 180.000.000 VNĐ\nSố thuế thu nhập cá nhân đã khấu trừ: 14.200.000 VNĐ\nBảo hiểm bắt buộc trích nộp: 18.900.000 VNĐ',
-        signer_info: {
-          organization: 'Công ty Cổ phần Công nghệ ABC',
-          serial: '540412348911',
-          is_valid: true,
-        },
-      };
-    }
-
-    // 4. Kịch bản Chứng từ FPT
-    if (fileNameLower.includes('fpt')) {
-      return {
-        tax_code_issuer: '0101248141',
-        issuer_name: 'Công ty Cổ phần FPT',
-        document_number: 'CT02/2024/FPT99',
-        serial_number: '1C24TTC',
-        gross_income: 240000000,
-        tax_deducted: 21500000,
-        tax_year: 2024,
-        confidence_score: 0.98,
-        needs_manual_review: false,
-        employee_name: 'NGUYỄN HOÀNG NAM',
-        employee_tax_code: '8492019482',
-        employee_cccd: '079090001234',
-        employee_address: 'Cầu Giấy, Hà Nội',
-        employee_tax_code_or_cccd: '8492019482',
-        taxpayer_info: {
-          fullName: 'NGUYỄN HOÀNG NAM',
-          mst: '8492019482',
-          cccd: '079090001234',
-          address: 'Cầu Giấy, Hà Nội',
-        },
-        raw_text:
-          'CHỨNG TỪ KHẤU TRỪ THUẾ THU NHẬP CÁ NHÂN ĐIỆN TỬ\nTổ chức chi trả: Công ty Cổ phần FPT\nMST: 0101248141\nHọ và tên người nộp thuế: NGUYỄN HOÀNG NAM\nMã số thuế cá nhân: 8492019482\nTổng thu nhập chịu thuế: 240.000.000 VNĐ\nSố thuế đã khấu trừ: 21.500.000 VNĐ',
-        signer_info: {
-          organization: 'Công ty Cổ phần FPT',
-          serial: '540199283711',
-          is_valid: true,
-        },
-      };
-    }
-
-    // 5. Kịch bản Chứng từ vãng lai 10% (XYZ / Freelance)
-    if (fileNameLower.includes('xyz') || fileNameLower.includes('freelance') || fileNameLower.includes('tu_van')) {
-      return {
-        tax_code_issuer: '0109876543',
-        issuer_name: 'Công ty Cổ phần Truyền thông Đa phương tiện XYZ',
-        document_number: 'CT04/2024/0912',
-        serial_number: '2C24TTC',
-        gross_income: 50000000,
-        tax_deducted: 5000000,
-        tax_year: 2024,
-        confidence_score: 0.96,
-        needs_manual_review: false,
-        employee_name: 'NGUYỄN HOÀNG NAM',
-        employee_tax_code: '8492019482',
-        employee_cccd: '079090001234',
-        employee_tax_code_or_cccd: '8492019482',
-        taxpayer_info: {
-          fullName: 'NGUYỄN HOÀNG NAM',
-          mst: '8492019482',
-          cccd: '079090001234',
-        },
-        raw_text:
-          'CHỨNG TỪ KHẤU TRỪ THUẾ TNCN ĐIỆN TỬ\nTổ chức chi trả: Công ty Cổ phần Truyền thông Đa phương tiện XYZ\nMST: 0109876543\nNgười nhận thu nhập: NGUYỄN HOÀNG NAM\nKhoản chi trả: Thù lao dịch vụ tư vấn thiết kế UI/UX\nTổng thu nhập chịu thuế: 50.000.000 VNĐ\nSố thuế đã khấu trừ (10%): 5.000.000 VNĐ',
-        signer_info: {
-          organization: 'Công ty Cổ phần Truyền thông Đa phương tiện XYZ',
-          serial: '540776512399',
-          is_valid: true,
-        },
-      };
-    }
-
-    // 6. Kịch bản mặc định (Bóc tách tự động tổng quát)
     return {
-      tax_code_issuer: '0318889999',
-      issuer_name: 'Tổ chức Chi trả Thu nhập Tiêu chuẩn',
-      document_number: `CT/${new Date().getFullYear()}/${Math.floor(1000 + Math.random() * 9000)}`,
-      serial_number: '1C24TTC',
-      gross_income: 120000000,
-      tax_deducted: 9600000,
-      tax_year: 2024,
-      confidence_score: 0.92,
-      needs_manual_review: false,
-      employee_name: 'NGUYỄN HOÀNG NAM',
-      employee_tax_code: '8492019482',
-      employee_cccd: '079090001234',
-      employee_tax_code_or_cccd: '8492019482',
-      taxpayer_info: {
-        fullName: 'NGUYỄN HOÀNG NAM',
-        mst: '8492019482',
-        cccd: '079090001234',
-      },
-      raw_text: `CHỨNG TỪ KHẤU TRỪ THUẾ TNCN ĐIỆN TỬ\nTệp tin: ${originalFileName}\nĐịnh dạng: ${mimeType}\nBóc tách thành công qua ThuTra OCR AI Engine.`,
-      signer_info: {
-        organization: 'Chứng thực Chữ ký số Quốc gia VNPT-CA',
-        serial: '889922114455',
-        is_valid: true,
-      },
+      tax_code_issuer: '',
+      issuer_name: '',
+      document_number: '',
+      serial_number: undefined,
+      gross_income: 0,
+      tax_deducted: 0,
+      insurance_deducted: undefined,
+      tax_year: new Date().getFullYear(),
+      confidence_score: 0,
+      needs_manual_review: true,
+      is_fallback: true,
+      extraction_tier: 'fallback_mock',
+      fallback_reason: `Không thể tự động bóc tách dữ liệu từ tệp "${originalFileName}". Vui lòng xem chứng từ gốc và tự nhập số liệu đối soát thủ công.`,
+      validation_warnings: [
+        'Chưa bóc tách được dữ liệu tự động từ chứng từ. Vui lòng kiểm tra tệp gốc và tự nhập thông tin.',
+      ],
+      raw_text: '',
     };
   }
 }
 
-/**
- * AI OCR Engine Đa tầng sử dụng Google Gemini 2.5 Flash kết hợp Text Layer Parsing & Fallback
- */
 export class GeminiOcrEngine implements IOcrEngine {
-  private mockEngine: MockOcrEngine;
-
-  constructor() {
-    this.mockEngine = new MockOcrEngine();
-  }
+  constructor() {}
 
   /**
    * Helper: Chuẩn hóa chuỗi số tiền tệ Việt Nam thành dạng số nguyên (VNĐ)
@@ -262,21 +102,122 @@ export class GeminiOcrEngine implements IOcrEngine {
   /**
    * Tầng 1: Trích xuất nhanh từ lớp văn bản PDF có sẵn (Digital PDF Parsing)
    */
+  public sanitizeTaxCode(raw: string | undefined | null): string {
+    if (!raw) return '';
+    const cleaned = String(raw).replace(/[^0-9-]/g, '').trim();
+    return /^[0-9]{10}(?:-[0-9]{3})?$/.test(cleaned) ? cleaned : '';
+  }
+
+  public sanitizeIssuerName(raw: string | undefined | null): string {
+    if (!raw) return '';
+    let value = String(raw).replace(/\s+/g, ' ').trim();
+    value = value
+      .replace(/^[\[\(]?\d{1,2}[\]\)]?\s*/g, '')
+      .replace(/^([\/\\:\-•,;.]+\s*)+/g, '')
+      .trim();
+
+    const labelPrefixPattern = /^(?:(?:tên\s+)?(?:tổ chức|đơn vị|doanh nghiệp|cơ quan|bên)\s*(?:trả thu nhập|chi trả thu nhập|chi trả|trả lương|khấu trừ)?\s*[:\.\-\/]+|(?:tên tổ chức trả thu nhập|tổ chức trả thu nhập|tổ chức chi trả thu nhập|đơn vị chi trả thu nhập|đơn vị chi trả|tên tổ chức|tên đơn vị)\s*[:\.\-\/]*)\s*/i;
+
+    let prev = '';
+    while (value && value !== prev) {
+      prev = value;
+      value = value.replace(labelPrefixPattern, '').replace(/^[:\-\/\.•,;\s]+/, '').trim();
+    }
+
+    if (!value || /[:：]$/.test(value)) {
+      return '';
+    }
+
+    const lower = value.toLowerCase();
+    const junkPhrases = [
+      'để đối chiếu',
+      'không bị nhầm',
+      'nhầm với nnt',
+      'chứng từ để đối chiếu',
+      'thông tin người nộp thuế',
+      'chứng từ khấu trừ thuế',
+      'mẫu số',
+      'ký hiệu',
+    ];
+    const hasOrgKeyword = /(?:công ty|tập đoàn|tổng công ty|ngân hàng|chi nhánh|trung tâm|bệnh viện|trường|viện|ubnd|hợp tác xã|tnhh|cổ phần)/i.test(value);
+    if (!hasOrgKeyword && junkPhrases.some((p) => lower.includes(p))) {
+      return '';
+    }
+
+    const alphaChars = value.replace(/[^a-zA-ZÀ-ỹ]/g, '');
+    if (alphaChars.length < 4) {
+      return '';
+    }
+
+    return value;
+  }
+
+  private extractFromXmlText(xmlText: string, originalFileName: string, docType: DocumentType): ExtractedOcrData | null {
+    if (!xmlText || !xmlText.includes('<')) return null;
+    const readTag = (tags: string[]): string => {
+      for (const tag of tags) {
+        const m = xmlText.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'i'));
+        if (m && m[1]) {
+          const val = m[1].replace(/<!\[CDATA\[|\]\]>/g, '').trim();
+          if (val) return val;
+        }
+      }
+      return '';
+    };
+
+    const issuerName = this.sanitizeIssuerName(readTag(['tenTCTTN', 'tenToChucTraThuNhap', 'tenDonViChiTra', 'tenNNT', 'IssuerName']));
+    const taxCodeIssuer = this.sanitizeTaxCode(readTag(['mstTCTTN', 'mstToChucTraThuNhap', 'mstDonVi', 'MST', 'TaxCode']));
+    const documentNumber = readTag(['soChungTu', 'SoCT', 'DocumentNumber', 'soHoaDon']);
+    const serialNumber = readTag(['kyHieu', 'mauSo', 'KyHieu', 'Serial']);
+    const grossIncome = this.parseCurrencyString(readTag(['tongThuNhapChiuThue', 'thuNhapChiuThue', 'GrossIncome', 'tongTNCT']));
+    const taxDeducted = this.parseCurrencyString(readTag(['soThueDaKhauTru', 'thueDaKhauTru', 'TaxDeducted', 'tienThue']));
+    const insuranceDeducted = this.parseCurrencyString(readTag(['tienBaoHiem', 'baoHiemBatBuoc', 'InsuranceDeducted']));
+    const yearRaw = readTag(['nam', 'kyTinhThue', 'TaxYear']);
+    const yearMatch = yearRaw.match(/\b(202[0-9])\b/) || originalFileName.match(/\b(202[0-9])\b/);
+    const taxYear = yearMatch ? parseInt(yearMatch[1], 10) : new Date().getFullYear();
+
+    if (grossIncome > 0 || (issuerName && taxCodeIssuer)) {
+      const rawXmlData: ExtractedOcrData = {
+        tax_code_issuer: taxCodeIssuer,
+        issuer_name: issuerName,
+        document_number: documentNumber || `XML/${taxYear}/${Math.floor(1000 + Math.random() * 9000)}`,
+        serial_number: serialNumber || undefined,
+        gross_income: grossIncome,
+        tax_deducted: taxDeducted,
+        insurance_deducted: insuranceDeducted,
+        employee_name: readTag(['tenCaNhan', 'hoTenNNT', 'tenNguoiNopThue']) || undefined,
+        employee_tax_code: this.sanitizeTaxCode(readTag(['mstCaNhan', 'mstNNT'])) || undefined,
+        employee_cccd: readTag(['soCCCD', 'cccd', 'cmnd']) || undefined,
+        employee_address: readTag(['diaChiNNT', 'diaChiCaNhan']) || undefined,
+        tax_year: taxYear,
+        confidence_score: 0.99,
+        needs_manual_review: false,
+        raw_text: xmlText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 500),
+        extraction_tier: 'pdf_text',
+        is_fallback: false,
+      };
+      return this.validateExtractedDocument(rawXmlData);
+    }
+
+    const plainText = xmlText.replace(/<[^>]+>/g, '\n').replace(/\s+\n/g, '\n').trim();
+    return this.extractFromText(plainText, originalFileName, docType);
+  }
+
   private extractFromText(text: string, originalFileName: string, docType: DocumentType): ExtractedOcrData | null {
     if (!text || text.trim().length < 40) return null;
 
     const normalized = text.replace(/\r/g, '\n');
 
-    // 1. Trích xuất MST người chi trả (10 hoặc 13 số)
     const mstMatch = normalized.match(/(?:mã số thuế|mst|tax code|mã st)\s*[:\.]?\s*([0-9]{10}(?:-[0-9]{3})?)/i)
       || normalized.match(/\b([0-9]{10}(?:-[0-9]{3})?)\b/);
-    const taxCodeIssuer = mstMatch ? mstMatch[1].trim() : '';
+    const taxCodeIssuer = this.sanitizeTaxCode(mstMatch ? mstMatch[1] : '');
 
-    // 2. Trích xuất Tên tổ chức chi trả (Ưu tiên các cụm từ dài trước để không cắt nhầm nhãn)
-    const orgMatch = normalized.match(/(?:tên tổ chức trả thu nhập|tổ chức trả thu nhập|tổ chức chi trả(?:\s*thu nhập)?|tên tổ chức|đơn vị chi trả)\s*[:\.]?\s*([^\n\r]+)/i)
-      || normalized.match(/(?:công ty\s+(?:cổ phần|tnhh|trách nhiệm hữu hạn|tư nhân|dịch vụ)[^\n\r]+)/i);
-    let issuerName = orgMatch ? orgMatch[1].trim().replace(/^[:\-\s]+/, '') : '';
-    issuerName = issuerName.replace(/^(?:trả thu nhập|chi trả thu nhập)\s*[:\-\.]*\s*/i, '').trim();
+    const orgLabelMatch = normalized.match(/(?:tên tổ chức trả thu nhập|tổ chức trả thu nhập|tổ chức chi trả(?:\s*thu nhập)?|đơn vị chi trả(?:\s*thu nhập)?|tên tổ chức)\s*[:\.]\s*([^\n\r]+)/i);
+    let issuerName = this.sanitizeIssuerName(orgLabelMatch ? orgLabelMatch[1] : '');
+    if (!issuerName) {
+      const companyLineMatch = normalized.match(/((?:công ty\s+(?:cổ phần|tnhh|trách nhiệm hữu hạn|tư nhân|dịch vụ)|tập đoàn|tổng công ty|ngân hàng)[^\n\r]{2,})/i);
+      issuerName = this.sanitizeIssuerName(companyLineMatch ? companyLineMatch[1] : '');
+    }
 
     // 3. Trích xuất Số chứng từ & Ký hiệu (Chống bắt nhầm nhãn Mẫu số)
     const docNumMatch = normalized.match(/(?:số chứng từ|ký hiệu số|doc number|no)\s*[:\.]?\s*([A-Za-z0-9\/\-_]+)/i)
@@ -388,10 +329,10 @@ export class GeminiOcrEngine implements IOcrEngine {
     };
 
     const rawTier1: ExtractedOcrData = {
-      tax_code_issuer: taxCodeIssuer || '0312345678',
-      issuer_name: issuerName || 'Tổ chức Chi trả Thu nhập',
-      document_number: documentNumber || `CT/${taxYear}/${Math.floor(1000 + Math.random() * 9000)}`,
-      serial_number: serialNumber || '1C24TTC',
+      tax_code_issuer: taxCodeIssuer,
+      issuer_name: issuerName,
+      document_number: documentNumber,
+      serial_number: serialNumber || undefined,
       gross_income: grossIncome,
       tax_deducted: taxDeducted,
       insurance_deducted: insuranceDeducted,
@@ -413,13 +354,12 @@ export class GeminiOcrEngine implements IOcrEngine {
     return this.validateExtractedDocument(rawTier1);
   }
 
-  /**
-   * Kiểm tra chéo số liệu và tính toàn vẹn của chứng từ bóc tách
-   */
   public validateExtractedDocument(data: ExtractedOcrData): ExtractedOcrData {
     const warnings: string[] = [...(data.validation_warnings || [])];
     const lowConfidenceFields: string[] = [...(data.low_confidence_fields || [])];
     const fieldConfidences: Record<string, number> = { ...(data.field_confidences || {}) };
+    const sanitizedIssuerName = this.sanitizeIssuerName(data.issuer_name);
+    const sanitizedTaxCode = this.sanitizeTaxCode(data.tax_code_issuer);
 
     // 1. Kiểm tra tổng thu nhập
     if (data.gross_income <= 0) {
@@ -443,8 +383,7 @@ export class GeminiOcrEngine implements IOcrEngine {
       fieldConfidences.tax_deducted = fieldConfidences.tax_deducted || (data.confidence_score >= 0.9 ? 0.95 : 0.85);
     }
 
-    // 3. Kiểm tra Mã số thuế tổ chức chi trả
-    const mst = (data.tax_code_issuer || '').replace(/\s+/g, '');
+    const mst = sanitizedTaxCode;
     const isValidMst = /^[0-9]{10}(?:-[0-9]{3})?$/.test(mst);
     if (!mst || !isValidMst) {
       warnings.push('Mã số thuế tổ chức chi trả chưa đúng định dạng chuẩn (cần 10 hoặc 13 chữ số).');
@@ -454,16 +393,14 @@ export class GeminiOcrEngine implements IOcrEngine {
       fieldConfidences.tax_code_issuer = 0.98;
     }
 
-    // 4. Kiểm tra Tên đơn vị chi trả
-    if (!data.issuer_name || data.issuer_name.length < 4) {
-      warnings.push('Tên tổ chức chi trả thu nhập bị thiếu hoặc quá ngắn.');
+    if (!sanitizedIssuerName || sanitizedIssuerName.length < 4) {
+      warnings.push('Tên tổ chức chi trả thu nhập bị thiếu hoặc không hợp lệ.');
       if (!lowConfidenceFields.includes('issuer_name')) lowConfidenceFields.push('issuer_name');
       fieldConfidences.issuer_name = 0.5;
     } else {
       fieldConfidences.issuer_name = 0.95;
     }
 
-    // 5. Kiểm tra Số chứng từ / Ký hiệu
     if (!data.document_number || data.document_number.length < 3) {
       warnings.push('Chưa nhận diện được số chứng từ khấu trừ thuế.');
       if (!lowConfidenceFields.includes('document_number')) lowConfidenceFields.push('document_number');
@@ -472,7 +409,6 @@ export class GeminiOcrEngine implements IOcrEngine {
       fieldConfidences.document_number = 0.92;
     }
 
-    // 6. Tính toán Thu nhập tính thuế ước tính (sau khi trừ BH bắt buộc nếu có)
     const insurance = Number(data.insurance_deducted || 0);
     const taxableIncome = Math.max(0, data.gross_income - insurance);
 
@@ -481,6 +417,8 @@ export class GeminiOcrEngine implements IOcrEngine {
 
     return {
       ...data,
+      issuer_name: sanitizedIssuerName,
+      tax_code_issuer: sanitizedTaxCode,
       taxable_income: data.taxable_income !== undefined ? data.taxable_income : taxableIncome,
       validation_warnings: warnings,
       low_confidence_fields: lowConfidenceFields,
@@ -576,21 +514,22 @@ export class GeminiOcrEngine implements IOcrEngine {
     ];
     const modelsToTry = Array.from(new Set(rawModels));
 
+    const promptYear = new Date().getFullYear();
     const prompt = `
 Bạn là chuyên gia kiểm toán và bóc tách chứng từ thuế Thu nhập cá nhân (TNCN) tại Việt Nam theo đúng chuẩn Nghị định 123/2020/NĐ-CP và Thông tư 78/2021/TT-BTC.
 Hãy đọc kỹ tệp tài liệu đính kèm (chứng từ khấu trừ thuế TNCN hoặc tài liệu liên quan) và trích xuất thông tin thành duy nhất một đối tượng JSON hợp lệ (không kèm markdown \`\`\`json hay ghi chú thừa):
 
 {
-  "tax_code_issuer": "Mã số thuế của tổ chức/doanh nghiệp chi trả thu nhập (10 hoặc 13 chữ số)",
-  "issuer_name": "Tên đầy đủ của tổ chức/doanh nghiệp chi trả thu nhập (loại bỏ tiền tố nhãn)",
-  "document_number": "Số chứng từ khấu trừ (ví dụ: CT01/2024/001 hoặc 0000128, KHÔNG nhầm với Mẫu số)",
-  "serial_number": "Ký hiệu mẫu / Ký hiệu seri chứng từ (ví dụ: 1C24TTC)",
+  "tax_code_issuer": "Mã số thuế của tổ chức/doanh nghiệp chi trả thu nhập (10 hoặc 13 chữ số, để null nếu không có)",
+  "issuer_name": "Tên đầy đủ của tổ chức/doanh nghiệp chi trả thu nhập (loại bỏ tiền tố nhãn, để null nếu không có)",
+  "document_number": "Số chứng từ khấu trừ (KHÔNG nhầm với Mẫu số, để null nếu không có)",
+  "serial_number": "Ký hiệu mẫu / Ký hiệu seri chứng từ (để null nếu không có)",
   "employee_name": "Họ và tên của người nộp thuế / người có thu nhập (để null nếu không có)",
   "employee_tax_code": "Mã số thuế cá nhân của người nộp thuế (10 chữ số, để null nếu không có)",
   "employee_cccd": "Số CCCD hoặc CMND của người nộp thuế (9-12 chữ số, để null nếu không có)",
   "employee_address": "Địa chỉ cư trú hoặc nơi liên lạc của người nộp thuế (để null nếu không có)",
   "employee_phone": "Số điện thoại của người nộp thuế (để null nếu không có)",
-  "tax_year": 2024,
+  "tax_year": ${promptYear},
   "gross_income": 0,
   "tax_deducted": 0,
   "insurance_deducted": 0,
@@ -672,7 +611,10 @@ Quy tắc bắt buộc:
         const taxDeducted = this.parseCurrencyString(parsed.tax_deducted);
         const insuranceDeducted = this.parseCurrencyString(parsed.insurance_deducted);
         const taxYear = parsed.tax_year ? Number(parsed.tax_year) : new Date().getFullYear();
-        const confidenceScore = Math.min(1.0, Math.max(0.1, Number(parsed.confidence_score || 0.95)));
+        const parsedConfidence = Number(parsed.confidence_score);
+        const confidenceScore = Number.isFinite(parsedConfidence) && parsedConfidence > 0
+          ? Math.min(1.0, Math.max(0.1, parsedConfidence))
+          : 0;
 
         const employeeName = parsed.employee_name && String(parsed.employee_name).trim().toLowerCase() !== 'null' ? String(parsed.employee_name).trim() : undefined;
         const employeeTaxCode = parsed.employee_tax_code && String(parsed.employee_tax_code).trim().toLowerCase() !== 'null' ? String(parsed.employee_tax_code).trim() : undefined;
@@ -689,8 +631,8 @@ Quy tắc bắt buộc:
         };
 
         const rawResult: ExtractedOcrData = {
-          tax_code_issuer: String(parsed.tax_code_issuer || '').trim(),
-          issuer_name: String(parsed.issuer_name || '').trim(),
+          tax_code_issuer: this.sanitizeTaxCode(parsed.tax_code_issuer),
+          issuer_name: this.sanitizeIssuerName(parsed.issuer_name),
           document_number: String(parsed.document_number || '').trim(),
           serial_number: parsed.serial_number ? String(parsed.serial_number).trim() : undefined,
           gross_income: grossIncome,
@@ -737,10 +679,19 @@ Quy tắc bắt buộc:
   ): Promise<ExtractedOcrData> {
     const ocrStartTime = Date.now();
     const fileBuffer = fs.readFileSync(filePath);
+    const isXml = mimeType.includes('xml') || originalFileName.toLowerCase().endsWith('.xml');
     const isPdf = mimeType === 'application/pdf' || originalFileName.toLowerCase().endsWith('.pdf');
     const fileSizeKb = (fileBuffer.length / 1024).toFixed(1);
 
     console.log(`[OCR Timing - Pipeline Start] 🚀 Khởi động bóc tách tài liệu "${originalFileName}" (${fileSizeKb} KB, Định dạng: ${mimeType || 'unknown'})`);
+
+    if (isXml) {
+      const xmlText = fileBuffer.toString('utf-8');
+      const xmlResult = this.extractFromXmlText(xmlText, originalFileName, docType);
+      if (xmlResult) {
+        return xmlResult;
+      }
+    }
 
     // TẦNG 1: Nếu là tệp PDF, đọc lớp văn bản kỹ thuật số (Text Layer)
     if (isPdf) {
@@ -780,45 +731,40 @@ Quy tắc bắt buộc:
       return tier2Result;
     } catch (tier2Err: any) {
       const tier2Duration = Date.now() - tier2Start;
-      // Ẩn API Key để bảo đảm an toàn dữ liệu nhạy cảm
       const rawMsg = String(tier2Err?.message || '');
       const safeMsg = rawMsg.replace(/(AQ\.[A-Za-z0-9\-_]{6})[A-Za-z0-9\-_]+/g, '$1***');
-      console.warn(`[OCR Timing - Tier 2 Failed] ⚠️ AI Vision không khả dụng sau ${tier2Duration}ms (${safeMsg}). Tự động kích hoạt Tầng 3 Fallback sang Mock Engine.`);
+      console.warn(`[OCR Timing - Tier 2 Failed] ⚠️ AI Vision không khả dụng sau ${tier2Duration}ms (${safeMsg}). Chuyển sang nhập liệu đối soát thủ công.`);
 
-      // TẦNG 3: Fallback an toàn sang Mock Engine
-      const tier3Start = Date.now();
-      const fallbackResult = await this.mockEngine.extractData(filePath, originalFileName, mimeType, docType);
-      const tier3Duration = Date.now() - tier3Start;
-      const totalOcrDuration = Date.now() - ocrStartTime;
+      const fallbackResult: ExtractedOcrData = {
+        tax_code_issuer: '',
+        issuer_name: '',
+        document_number: '',
+        serial_number: undefined,
+        gross_income: 0,
+        tax_deducted: 0,
+        insurance_deducted: undefined,
+        tax_year: new Date().getFullYear(),
+        confidence_score: 0,
+        needs_manual_review: true,
+        is_fallback: true,
+        fallback_reason: `AI OCR không thể bóc tách tự động (${tier2Duration}ms). Vui lòng xem tệp gốc và tự nhập số liệu đối soát thủ công.`,
+        extraction_tier: 'fallback_mock',
+        validation_warnings: [
+          'AI OCR chưa bóc tách được dữ liệu tự động từ chứng từ này. Vui lòng xem tệp gốc và nhập thủ công thông tin đơn vị chi trả, MST và số tiền.',
+        ],
+        raw_text: '',
+      };
 
-      fallbackResult.is_fallback = true;
-      fallbackResult.fallback_reason = `AI Vision tạm thời không khả dụng. Hệ thống đã kích hoạt cơ chế bóc tách dự phòng thông minh (${tier2Duration}ms).`;
-      fallbackResult.extraction_tier = 'fallback_mock';
-
-      console.log(`[OCR Timing - Tier 3 Fallback] 🛡️ Fallback hoàn tất trong ${tier3Duration}ms. Tổng thời gian pipeline: ${totalOcrDuration}ms.`);
       return this.validateExtractedDocument(fallbackResult);
     }
   }
 }
 
-/**
- * Service điều phối OCR chính của Hệ thống
- */
 export class OcrService {
   private engine: IOcrEngine;
 
   constructor(engine?: IOcrEngine) {
-    if (engine) {
-      this.engine = engine;
-    } else {
-      // Tự động chọn Engine theo biến môi trường
-      const provider = env.OCR.provider || 'gemini';
-      if (provider === 'gemini') {
-        this.engine = new GeminiOcrEngine();
-      } else {
-        this.engine = new MockOcrEngine();
-      }
-    }
+    this.engine = engine || new GeminiOcrEngine();
   }
 
   /**

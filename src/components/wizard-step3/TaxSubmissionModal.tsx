@@ -2,6 +2,10 @@ import React, { useEffect } from 'react';
 import { useToast } from '../../contexts/ToastContext';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTaxFiling } from '../../contexts/TaxFilingContext';
+import {
+  resolvePersonalUnitRate,
+  calculateEligibleDependentDeduction,
+} from '../../utils/taxSettlementUtils';
 import { 
   Clock, 
   X, 
@@ -49,9 +53,11 @@ export const TaxSubmissionModal: React.FC<TaxSubmissionModalProps> = ({
     if (onDownloadXml) {
       onDownloadXml();
     } else {
-      const taxYear = activeProfile?.taxYear || 2025;
+      const taxYear = activeProfile?.taxYear || new Date().getFullYear();
       const gross = calc?.grossIncome || activeProfile?.financialSummary?.totalTaxableIncome || 0;
-      const deductions = calc?.totalDeductions || ((activeProfile?.financialSummary?.personalDeductionAmount || 132000000) + (activeProfile?.financialSummary?.dependentDeductionAmount || 0) + (activeProfile?.financialSummary?.insuranceDeductionAmount || 0));
+      const fallbackPersonal = resolvePersonalUnitRate(taxYear) * 12;
+      const fallbackDep = calculateEligibleDependentDeduction(dependents, taxYear, null, activeProfile?.id).totalDeduction;
+      const deductions = calc?.totalDeductions || ((activeProfile?.financialSummary?.personalDeductionAmount || fallbackPersonal) + (activeProfile?.financialSummary?.dependentDeductionAmount ?? fallbackDep) + (activeProfile?.financialSummary?.insuranceDeductionAmount || 0));
       const taxable = calc?.taxableIncome || activeProfile?.financialSummary?.assessableIncome || 0;
       const liability = calc?.taxLiability || activeProfile?.financialSummary?.taxPayable || 0;
       const withheld = calc?.taxDeducted || activeProfile?.financialSummary?.taxWithheldTotal || 0;
@@ -59,7 +65,7 @@ export const TaxSubmissionModal: React.FC<TaxSubmissionModalProps> = ({
       const payable = calc ? calc.taxPayable : (liability > withheld ? liability - withheld : 0);
 
       const dynamicXmlContent = `<?xml version="1.0" encoding="UTF-8"?>
-<HDon xmlns="http://kekhaithue.gdt.gov.vn/TKhai/02_QTT_TNCN_2024">
+<HDon xmlns="http://kekhaithue.gdt.gov.vn/TKhai/02_QTT_TNCN_${taxYear}">
   <ThongTinChung>
     <KyTinhThue>${taxYear}</KyTinhThue>
     <MST>${user?.mst?.trim() || ''}</MST>

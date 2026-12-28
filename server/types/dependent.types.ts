@@ -47,7 +47,8 @@ export interface CreateDependentDto {
   isValidCqt?: boolean;
   startMonth: string; // YYYY-MM
   endMonth: string;   // YYYY-MM
-  monthsApplied: number; // 1 -> 12
+  monthsApplied: number;
+  monthlyDeduction?: number;
   commitmentChecked?: boolean;
   proofDocumentId?: string;
 }
@@ -64,6 +65,7 @@ export interface UpdateDependentDto {
   startMonth?: string;
   endMonth?: string;
   monthsApplied?: number;
+  monthlyDeduction?: number;
   commitmentChecked?: boolean;
   proofDocumentId?: string;
 }

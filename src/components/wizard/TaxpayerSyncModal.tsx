@@ -36,31 +36,31 @@ const SYNC_FIELDS: FieldDefinition[] = [
   {
     key: 'fullName',
     label: 'Họ và tên người nộp thuế',
-    placeholder: 'Ví dụ: NGUYỄN HOÀNG NAM',
+    placeholder: 'Nhập họ và tên người nộp thuế',
     help: 'Họ tên ghi trên mục Người nộp thuế của chứng từ khấu trừ',
   },
   {
     key: 'mst',
     label: 'Mã số thuế cá nhân (MST)',
-    placeholder: 'Ví dụ: 8492019482 (10 số)',
+    placeholder: 'Nhập MST cá nhân (10 hoặc 13 số)',
     help: 'Mã số thuế cá nhân của người có thu nhập (chỉ tiêu [08])',
   },
   {
     key: 'cccd',
     label: 'Số CCCD / CMND / Định danh',
-    placeholder: 'Ví dụ: 079090001234 (12 số)',
+    placeholder: 'Nhập số CCCD/CMND (9-12 số)',
     help: 'Số định danh cá nhân ghi nhận trên chứng từ thuế',
   },
   {
     key: 'address',
     label: 'Địa chỉ cư trú / liên lạc',
-    placeholder: 'Ví dụ: Phường Bến Thành, Quận 1, TP. Hồ Chí Minh',
+    placeholder: 'Nhập địa chỉ thường trú hoặc liên lạc',
     help: 'Địa chỉ thường trú hoặc nơi ở hiện tại của người nộp thuế',
   },
   {
     key: 'phone',
     label: 'Số điện thoại liên hệ',
-    placeholder: 'Ví dụ: 0909123456 (10 số)',
+    placeholder: 'Nhập số điện thoại (10 số)',
     help: 'Số điện thoại cá nhân (nếu có trên thư xác nhận / hợp đồng)',
   },
 ];

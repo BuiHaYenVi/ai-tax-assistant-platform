@@ -3,7 +3,7 @@
 // Hệ thống: ThuTra TNCN - Tầng 2: Typed API Services
 // ==============================================================================
 
-import { apiClient } from './apiClient';
+import { apiClient, axiosInstance } from './apiClient';
 import type { ApiResponse } from '../types/api.types';
 import type {
   TaxDocumentDto,
@@ -73,10 +73,13 @@ export const documentApi = {
     );
   },
 
-  /**
-   * Xóa chứng từ trong cơ sở dữ liệu và xóa tệp tin vật lý trên đĩa cứng
-   * DELETE /documents/:id
-   */
+  async getDocumentFileBlob(id: string): Promise<Blob> {
+    const response = await axiosInstance.get<Blob>(`/documents/${id}/file`, {
+      responseType: 'blob',
+    });
+    return response.data;
+  },
+
   async deleteDocument(id: string): Promise<ApiResponse<null>> {
     return apiClient.delete<null>(`/documents/${id}`);
   },

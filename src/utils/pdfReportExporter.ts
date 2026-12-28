@@ -72,7 +72,7 @@ export function buildSettlementReportHtml(data: TaxSettlementExportData, include
         <td style="text-align: center;">${dep.cccd || dep.mst || 'N/A'}</td>
         <td style="text-align: center;">${dep.relationTitle || dep.relationType}</td>
         <td style="text-align: center;">${dep.startMonth || `${taxYear}-01`} - ${dep.endMonth || `${taxYear}-12`}</td>
-        <td style="text-align: center; font-weight: bold;">${dep.monthsApplied || 12} tháng</td>
+        <td style="text-align: center; font-weight: bold;">${Math.min(12, Math.max(0, Math.round(Number(dep.monthsApplied ?? 0))))} tháng</td>
       </tr>`
           )
           .join('')
@@ -99,10 +99,12 @@ export function buildSettlementReportHtml(data: TaxSettlementExportData, include
   });
 
   const isRefund = obligation.status === 'refund';
+  const exemptionLawText =
+    taxYear <= 2025 ? 'Nghị định 126/2020/NĐ-CP' : 'Luật Quản lý thuế hiện hành';
   const verdictText = isRefund
     ? `ĐƯỢC HOÀN LẠI: ${formatVndCurrency(obligation.taxRefund)}`
     : obligation.status === 'exempt'
-      ? `PHẢI NỘP THÊM: 0 đ (Được miễn nộp số thuế phát sinh ${formatVndCurrency(obligation.exemptTaxAmount)} theo Nghị định 126/2020/NĐ-CP)`
+      ? `PHẢI NỘP THÊM: 0 đ (Được miễn nộp số thuế phát sinh ${formatVndCurrency(obligation.exemptTaxAmount)} theo ${exemptionLawText})`
       : obligation.status === 'payable'
         ? `PHẢI NỘP THÊM: ${formatVndCurrency(obligation.taxPayable)}`
         : 'ĐÃ HOÀN TẤT (Số thuế phát sinh bằng 0 đ)';
@@ -410,7 +412,7 @@ export function buildSettlementReportHtml(data: TaxSettlementExportData, include
   <!-- Phần 5: Kết quả thẩm tra 15 quy tắc -->
   <div class="section-title">5. Kết quả thẩm tra tự động qua 15 Quy tắc Kiểm toán Thuế (Rule Engine)</div>
   <div style="margin-bottom: 10px;">
-    ${rulesSummary || '<div style="color: #059669; font-weight: bold;">✓ Tất cả 15/15 quy tắc thẩm tra thuế đạt chuẩn hợp lệ.</div>'}
+    ${rulesSummary || '<div style="color: #059669; font-weight: bold;">✓ Hồ sơ đã được thẩm tra tự động qua Bộ quy tắc ThuTra TNCN.</div>'}
   </div>
 
   <!-- Chữ ký & Xác thực -->
@@ -740,7 +742,7 @@ export function renderSettlementReportToCanvases(data: TaxSettlementExportData):
       drawText(ctx1, dep.cccd || dep.mst || 'N/A', 550, curY + 19, { font: '12px "Segoe UI", Arial, sans-serif', align: 'center' });
       drawText(ctx1, dep.relationTitle || dep.relationType, 760, curY + 19, { font: '12px "Segoe UI", Arial, sans-serif', align: 'center' });
       drawText(ctx1, `${dep.startMonth || `${taxYear}-01`} - ${dep.endMonth || `${taxYear}-12`}`, 970, curY + 19, { font: '12px "Segoe UI", Arial, sans-serif', align: 'center' });
-      drawText(ctx1, `${dep.monthsApplied || 12} tháng`, 1130, curY + 19, { font: 'bold 12px "Segoe UI", Arial, sans-serif', align: 'center' });
+      drawText(ctx1, `${Math.min(12, Math.max(0, Math.round(Number(dep.monthsApplied ?? 0))))} tháng`, 1130, curY + 19, { font: 'bold 12px "Segoe UI", Arial, sans-serif', align: 'center' });
       curY += 38;
     });
   }
@@ -767,21 +769,20 @@ export function renderSettlementReportToCanvases(data: TaxSettlementExportData):
   });
   drawLine(ctx2, 60, 68, 1180, 68, '#cbd5e1', 1);
 
-  // 4. Tổng hợp nghĩa vụ thuế & Biểu thuế lũy tiến 7 bậc
+  const bracketTotalCount = financial.bracketDetails?.length || (taxYear <= 2025 ? 7 : 5);
   curY = 95;
-  drawText(ctx2, '4. TỔNG HỢP NGHĨA VỤ THUẾ & BIỂU THUẾ LŨY TIẾN TỪNG PHẦN 7 BẬC', 60, curY, {
+  drawText(ctx2, `4. TỔNG HỢP NGHĨA VỤ THUẾ & BIỂU THUẾ LŨY TIẾN TỪNG PHẦN ${bracketTotalCount} BẬC`, 60, curY, {
     font: 'bold 14px "Segoe UI", Arial, sans-serif',
     color: '#046a4e',
   });
 
-  // Khung tóm tắt chỉ tiêu tính thuế
   curY += 15;
   drawRoundedBox(ctx2, 60, curY, 1120, 75, 6, '#f8fafc', '#cbd5e1', 1);
   drawText(ctx2, `[22] Tổng thu nhập chịu thuế: ${formatVndCurrency(financial.grossIncome)}`, 80, curY + 22, { font: '12px "Segoe UI", Arial, sans-serif' });
   drawText(ctx2, `[27] Giảm trừ bản thân (12 tháng): ${formatVndCurrency(financial.personalDeduction)}`, 440, curY + 22, { font: '12px "Segoe UI", Arial, sans-serif' });
   drawText(ctx2, `[28] Giảm trừ người phụ thuộc: ${formatVndCurrency(financial.dependentDeduction)}`, 820, curY + 22, { font: '12px "Segoe UI", Arial, sans-serif' });
 
-  drawText(ctx2, `[29] Giảm trừ bảo hiểm bắt buộc: ${formatVndCurrency(financial.insuranceDeduction)}`, 80, curY + 52, { font: '12px "Segoe UI", Arial, sans-serif' });
+  drawText(ctx2, `[30] Giảm trừ bảo hiểm bắt buộc: ${formatVndCurrency(financial.insuranceDeduction)}`, 80, curY + 52, { font: '12px "Segoe UI", Arial, sans-serif' });
   drawText(ctx2, `[31] THU NHẬP TÍNH THUẾ (TNTT): ${formatVndCurrency(financial.taxableIncome)}`, 440, curY + 52, { font: 'bold 13px "Segoe UI", Arial, sans-serif', color: '#046a4e' });
 
   // Bảng 7 Bậc thuế
@@ -841,7 +842,7 @@ export function renderSettlementReportToCanvases(data: TaxSettlementExportData):
       color: '#1d4ed8',
       align: 'center',
     });
-    drawText(ctx2, `0 đ (Miễn nộp số thuế ${formatVndCurrency(obligation.exemptTaxAmount)} theo Nghị định 126/2020/NĐ-CP)`, 620, curY + 54, {
+    drawText(ctx2, `0 đ (Miễn nộp số thuế ${formatVndCurrency(obligation.exemptTaxAmount)} theo ${taxYear <= 2025 ? 'Nghị định 126/2020/NĐ-CP' : 'Luật Quản lý thuế hiện hành'})`, 620, curY + 54, {
       font: 'bold 20px "Segoe UI", Arial, sans-serif',
       color: '#1e40af',
       align: 'center',
@@ -888,97 +889,128 @@ export function renderSettlementReportToCanvases(data: TaxSettlementExportData):
   }
   curY += 115;
 
-  // 6. Kết quả thẩm tra qua 15 Quy tắc Kiểm toán Thuế (Rule Engine)
   drawText(ctx2, '5. KẾT QUẢ THẨM TRA 15 QUY TẮC KIỂM TOÁN THUẾ (RULE ENGINE)', 60, curY, {
     font: 'bold 14px "Segoe UI", Arial, sans-serif',
     color: '#046a4e',
   });
 
   curY += 15;
-  const findingItems = (findings || []).slice(0, 5);
+  const findingItems = findings || [];
+  let activeCtx = ctx2;
+  let extraPage: { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null = null;
   if (findingItems.length === 0) {
-    drawRoundedBox(ctx2, 60, curY, 1120, 36, 4, '#f0fdf4', '#86efac', 1);
-    drawText(ctx2, '✓ Tất cả 15/15 quy tắc thẩm tra thuế đạt chuẩn hợp lệ (Không phát hiện trùng lặp hay sai lệch số liệu).', 80, curY + 18, {
+    drawRoundedBox(activeCtx, 60, curY, 1120, 36, 4, '#f0fdf4', '#86efac', 1);
+    drawText(activeCtx, '✓ Hồ sơ đã được thẩm tra tự động qua Bộ quy tắc ThuTra TNCN (Không phát hiện trùng lặp hay sai lệch số liệu).', 80, curY + 18, {
       font: 'bold 12px "Segoe UI", Arial, sans-serif',
       color: '#16a34a',
     });
     curY += 45;
   } else {
     findingItems.forEach((f) => {
+      if (curY + 42 > 1640 && !extraPage) {
+        extraPage = createA4Canvas();
+        activeCtx = extraPage.ctx;
+        drawText(activeCtx, `PHIẾU TỔNG HỢP GIẢI TRÌNH QUYẾT TOÁN THUẾ TNCN - NĂM ${taxYear} (Trang 3)`, 620, 50, {
+          font: 'bold 13px "Segoe UI", Arial, sans-serif',
+          color: '#046a4e',
+          align: 'center',
+        });
+        drawLine(activeCtx, 60, 68, 1180, 68, '#cbd5e1', 1);
+        curY = 95;
+      }
       const isPass = f.status === 'PASSED';
       const boxColor = isPass ? '#f0fdf4' : f.severity === 'CRITICAL' ? '#fef2f2' : '#fffbeb';
       const strokeColor = isPass ? '#86efac' : f.severity === 'CRITICAL' ? '#fca5a5' : '#fde68a';
       const textColor = isPass ? '#166534' : f.severity === 'CRITICAL' ? '#991b1b' : '#92400e';
       const tagText = isPass ? '[ĐẠT]' : f.severity === 'CRITICAL' ? '[RỦI RO CAO]' : '[LƯU Ý]';
 
-      drawRoundedBox(ctx2, 60, curY, 1120, 42, 4, boxColor, strokeColor, 1);
-      drawText(ctx2, `${tagText} ${f.ruleCode}: ${f.ruleName}`, 80, curY + 14, {
-        font: 'bold 12px "Segoe UI", Arial, sans-serif',
+      drawRoundedBox(activeCtx, 60, curY, 1120, 38, 4, boxColor, strokeColor, 1);
+      drawText(activeCtx, `${tagText} ${f.ruleCode}: ${f.ruleName}`, 80, curY + 13, {
+        font: 'bold 11.5px "Segoe UI", Arial, sans-serif',
         color: textColor,
       });
-      drawText(ctx2, f.message, 80, curY + 30, {
-        font: '11px "Segoe UI", Arial, sans-serif',
+      drawText(activeCtx, f.message, 80, curY + 28, {
+        font: '10.5px "Segoe UI", Arial, sans-serif',
         color: '#334155',
         maxWidth: 1080,
       });
-      curY += 48;
+      curY += 42;
     });
   }
 
-  // 7. Chữ ký & Con dấu chứng thực điện tử
-  const stampY = 1420;
-  // Con dấu kiểm toán bên trái
-  drawRoundedBox(ctx2, 100, stampY, 320, 110, 8, '#f0fdf4', '#046a4e', 2);
-  drawText(ctx2, 'HỆ THỐNG THUTRA TNCN', 260, stampY + 28, {
+  let stampCtx = activeCtx;
+  if (curY + 180 > 1680) {
+    if (!extraPage) {
+      extraPage = createA4Canvas();
+      stampCtx = extraPage.ctx;
+      drawText(stampCtx, `PHIẾU TỔNG HỢP GIẢI TRÌNH QUYẾT TOÁN THUẾ TNCN - NĂM ${taxYear} (Trang 3)`, 620, 50, {
+        font: 'bold 13px "Segoe UI", Arial, sans-serif',
+        color: '#046a4e',
+        align: 'center',
+      });
+      drawLine(stampCtx, 60, 68, 1180, 68, '#cbd5e1', 1);
+      curY = 110;
+    }
+  }
+  const stampY = Math.max(curY + 30, 1420);
+  drawRoundedBox(stampCtx, 100, stampY, 320, 110, 8, '#f0fdf4', '#046a4e', 2);
+  drawText(stampCtx, 'HỆ THỐNG THUTRA TNCN', 260, stampY + 28, {
     font: 'bold 14px "Segoe UI", Arial, sans-serif',
     color: '#046a4e',
     align: 'center',
   });
-  drawText(ctx2, '✓ ĐÃ THẨM TRA TOÀN VẸN', 260, stampY + 54, {
+  drawText(stampCtx, '✓ ĐÃ THẨM TRA TOÀN VẸN', 260, stampY + 54, {
     font: 'bold 13px "Segoe UI", Arial, sans-serif',
     color: '#046a4e',
     align: 'center',
   });
-  drawText(ctx2, `Audit: ${data.auditRunId || 'THUTRA-SYSTEM'}`, 260, stampY + 80, {
+  drawText(stampCtx, `Audit: ${data.auditRunId || 'THUTRA-SYSTEM'}`, 260, stampY + 80, {
     font: '11px "Segoe UI", Arial, sans-serif',
     color: '#065f46',
     align: 'center',
   });
-  drawText(ctx2, 'Chứng thực đối soát tự động', 260, stampY + 122, {
+  drawText(stampCtx, 'Chứng thực đối soát tự động', 260, stampY + 122, {
     font: 'italic 11px "Segoe UI", Arial, sans-serif',
     color: '#64748b',
     align: 'center',
   });
 
-  // Chữ ký bên phải
-  drawText(ctx2, `Ngày ${currentDate}`, 980, stampY + 15, {
+  drawText(stampCtx, `Ngày ${currentDate}`, 980, stampY + 15, {
     font: 'italic 12px "Segoe UI", Arial, sans-serif',
     color: '#475569',
     align: 'center',
   });
-  drawText(ctx2, 'NGƯỜI NỘP THUẾ', 980, stampY + 38, {
+  drawText(stampCtx, 'NGƯỜI NỘP THUẾ', 980, stampY + 38, {
     font: 'bold 14px "Segoe UI", Arial, sans-serif',
     color: '#0f172a',
     align: 'center',
   });
-  drawText(ctx2, '(Ký điện tử & ghi rõ họ tên)', 980, stampY + 95, {
+  drawText(stampCtx, '(Ký điện tử & ghi rõ họ tên)', 980, stampY + 95, {
     font: 'italic 11px "Segoe UI", Arial, sans-serif',
     color: '#94a3b8',
     align: 'center',
   });
-  drawText(ctx2, taxpayer.fullName?.trim() || '', 980, stampY + 120, {
+  drawText(stampCtx, taxpayer.fullName?.trim() || '', 980, stampY + 120, {
     font: 'bold 15px "Segoe UI", Arial, sans-serif',
     color: '#046a4e',
     align: 'center',
   });
 
-  // Footer Trang 2
-  drawText(ctx2, 'Trang 2/2 - Hệ thống Kiểm toán & Thẩm tra Quyết toán Thuế ThuTra TNCN', 620, 1715, {
+  const totalPages = extraPage ? 3 : 2;
+  drawText(ctx2, `Trang 2/${totalPages} - Hệ thống Kiểm toán & Thẩm tra Quyết toán Thuế ThuTra TNCN`, 620, 1715, {
     font: '11px "Segoe UI", Arial, sans-serif',
     color: '#94a3b8',
     align: 'center',
   });
   canvases.push(page2.canvas);
+  if (extraPage) {
+    drawText(extraPage.ctx, `Trang 3/3 - Hệ thống Kiểm toán & Thẩm tra Quyết toán Thuế ThuTra TNCN`, 620, 1715, {
+      font: '11px "Segoe UI", Arial, sans-serif',
+      color: '#94a3b8',
+      align: 'center',
+    });
+    canvases.push(extraPage.canvas);
+  }
 
   return canvases;
 }

@@ -10,8 +10,8 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "test": "tsx server/tests/unit/progressive-tax-brackets.test.ts && tsx server/tests/unit/update-settings-brackets.test.ts && tsx server/tests/unit/ocr-engine-pipeline.test.ts && tsx server/tests/integration/dynamic-tax-config.test.ts && tsx server/tests/unit/export-xml-pdf.test.ts && tsx server/tests/unit/chat-stream-sse.test.ts && tsx server/tests/unit/auth-forgot-reset-password.test.ts",
-    "test:unit": "tsx server/tests/unit/progressive-tax-brackets.test.ts && tsx server/tests/unit/update-settings-brackets.test.ts"
+    "test": "tsx server/tests/unit/progressive-tax-brackets.test.ts && tsx server/tests/unit/update-settings-brackets.test.ts && tsx server/tests/unit/ocr-engine-pipeline.test.ts && tsx server/tests/integration/dynamic-tax-config.test.ts && tsx server/tests/unit/export-xml-pdf.test.ts && tsx server/tests/unit/chat-stream-sse.test.ts && tsx server/tests/unit/auth-forgot-reset-password.test.ts && tsx server/tests/unit/rule-engine-v3.test.ts && tsx server/tests/unit/tax-bot-helpers.test.ts",
+    "test:unit": "tsx server/tests/unit/progressive-tax-brackets.test.ts && tsx server/tests/unit/update-settings-brackets.test.ts && tsx server/tests/unit/rag-ingestion.test.ts && tsx server/tests/unit/rule-engine-v3.test.ts && tsx server/tests/unit/tax-bot-helpers.test.ts"
   },
   "dependencies": {
     "@google/generative-ai": "^0.24.1",
@@ -30,7 +30,8 @@
     "pg": "^8.23.1",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
-    "sharp": "^0.35.5"
+    "sharp": "^0.35.5",
+    "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",
@@ -41,7 +42,6 @@
     "@types/multer": "^2.3.0",
     "@types/node": "^24.13.3",
     "@types/nodemailer": "^8.0.2",
-    "@types/pdf-parse": "^1.1.5",
     "@types/pg": "^8.23.1",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.7",

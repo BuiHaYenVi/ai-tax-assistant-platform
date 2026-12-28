@@ -98,15 +98,13 @@ async function runOcrTestSuite() {
     );
 
     assert(Boolean(ocrResult), 'OCR phản hồi kết quả hợp lệ, không quăng exception');
-    assert(typeof ocrResult.gross_income === 'number', 'gross_income bắt buộc là kiểu number');
-    assert(typeof ocrResult.tax_deducted === 'number', 'tax_deducted bắt buộc là kiểu number');
-    assert(ocrResult.tax_code_issuer.length >= 10, 'MST tổ chức chi trả hợp lệ');
+    assert(typeof ocrResult.gross_income === 'number' && ocrResult.gross_income === 0, 'gross_income an toàn bằng 0 khi fallback');
+    assert(typeof ocrResult.tax_deducted === 'number' && ocrResult.tax_deducted === 0, 'tax_deducted an toàn bằng 0 khi fallback');
+    assert(ocrResult.tax_code_issuer === '', 'Không tự bịa MST giả khi AI Vision dự phòng');
+    assert(ocrResult.confidence_score === 0, 'Độ tin cậy về 0 khi chuyển sang nhập thủ công');
     assert(ocrResult.is_fallback === true, 'Bật cờ is_fallback = true khi AI Vision dự phòng');
     assert(typeof ocrResult.fallback_reason === 'string', 'Có thông điệp fallback_reason rõ ràng');
 
-    // --------------------------------------------------------------------------
-    // Test 4: Tương thích ngược với MockOcrEngine
-    // --------------------------------------------------------------------------
     console.log('\n🔹 Test 4: Tương thích ngược với MockOcrEngine');
     const mockEngine = new MockOcrEngine();
     const mockRes = await mockEngine.extractData(
@@ -115,8 +113,9 @@ async function runOcrTestSuite() {
       'application/pdf',
       DocumentType.WITHHOLDING_TAX
     );
-    assert(mockRes.tax_code_issuer === '0312345678', 'MockEngine bóc tách đúng MST ABC');
-    assert(mockRes.gross_income === 180000000, 'MockEngine bóc tách đúng 180tr thu nhập');
+    assert(mockRes.tax_code_issuer === '', 'MockEngine trả về chuỗi rỗng an toàn, không bịa MST giả');
+    assert(mockRes.gross_income === 0 && mockRes.tax_deducted === 0, 'MockEngine trả về số tiền bằng 0');
+    assert(mockRes.is_fallback === true && mockRes.confidence_score === 0, 'MockEngine bật cờ fallback với độ tin cậy 0');
 
     // --------------------------------------------------------------------------
     // Test 5: Kiểm tra chéo số liệu & cảnh báo rủi ro (validateExtractedDocument)

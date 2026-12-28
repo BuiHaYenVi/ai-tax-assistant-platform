@@ -13,6 +13,11 @@ import {
   Banknote
 } from 'lucide-react';
 import { useTaxFiling } from '../../contexts/TaxFilingContext';
+import {
+  calculateEligibleDependentDeduction,
+  resolveDependentUnitRate,
+  resolvePersonalUnitRate,
+} from '../../utils/taxSettlementUtils';
 import { useDebounce } from '../../hooks/useDebounce';
 import { auditApi } from '../../services/audit.api';
 import { adminApi } from '../../services/admin.api';
@@ -23,7 +28,9 @@ const formatMoneyVND = (amount?: number): string => {
 };
 
 export const InteractiveTaxSimulator: React.FC = () => {
-  const { activeProfile, incomeSources, dependents, latestAuditResult } = useTaxFiling();
+  const { activeProfile, selectedTaxYear, incomeSources, dependents, latestAuditResult } = useTaxFiling();
+  const effectiveTaxYear = Number(activeProfile?.taxYear || selectedTaxYear || new Date().getFullYear());
+  const isLegacyYear = effectiveTaxYear <= 2025;
 
   // 1. Tính toán số liệu cơ sở (Baseline từ thu nhập thực tế)
   const baseGrossIncome = useMemo(() => {
@@ -110,16 +117,37 @@ export const InteractiveTaxSimulator: React.FC = () => {
     };
   }, []);
 
-  // Tính toán Baseline động (0 thêm NPT, 0 thêm hưu trí, lương gốc) để đảm bảo 100% ăn theo settings mới
+  const effectiveDependentMonthly = resolveDependentUnitRate(
+    effectiveTaxYear,
+    activeSettings.dependentMonthly
+  );
+  const effectivePersonalMonthly = resolvePersonalUnitRate(
+    effectiveTaxYear,
+    activeSettings.personalMonthly
+  );
+  const bracketCountLabel = `${
+    simulatedCalc?.bracketDetails?.length || (isLegacyYear ? 7 : 5)
+  } bậc`;
+
+  const depMonthsTotal = useMemo(() => {
+    return calculateEligibleDependentDeduction(
+      dependents,
+      activeProfile?.taxYear,
+      activeSettings.dependentMonthly,
+      activeProfile?.id
+    ).totalMonths;
+  }, [dependents, activeProfile?.taxYear, activeProfile?.id, activeSettings.dependentMonthly]);
+
   useEffect(() => {
     let isMounted = true;
     if (baseGrossIncome <= 0 && (!incomeSources || incomeSources.length === 0)) return;
 
     const baselinePayload: AuditCalculationDto = {
       profileId: activeProfile?.id,
+      taxYear: activeProfile?.taxYear,
       grossIncome: baseGrossIncome,
       taxWithheld: baseTaxWithheld,
-      dependentsCount: dependents.length,
+      dependentMonthsTotal: depMonthsTotal,
       insuranceAmount: baseInsurance,
       additionalDependents: 0,
       additionalPension: 0,
@@ -142,16 +170,14 @@ export const InteractiveTaxSimulator: React.FC = () => {
     return () => {
       isMounted = false;
     };
-  }, [activeProfile?.id, baseGrossIncome, baseTaxWithheld, dependents.length, baseInsurance]);
+  }, [activeProfile?.id, activeProfile?.taxYear, baseGrossIncome, baseTaxWithheld, depMonthsTotal, baseInsurance]);
 
-  // Debounce các tham số đầu vào trong 400ms để tránh spam API
   const debouncedInputs = useDebounce({ 
     additionalDependents, 
     additionalPension, 
     simulatedGrossIncome 
   }, 400);
 
-  // 3. Tự động gọi API POST /api/audit/calculate khi state mô phỏng thay đổi
   useEffect(() => {
     const isBaseline = 
       debouncedInputs.additionalDependents === 0 && 
@@ -169,9 +195,10 @@ export const InteractiveTaxSimulator: React.FC = () => {
 
     const payload: AuditCalculationDto = {
       profileId: activeProfile?.id,
+      taxYear: activeProfile?.taxYear,
       grossIncome: debouncedInputs.simulatedGrossIncome,
       taxWithheld: baseTaxWithheld,
-      dependentsCount: dependents.length,
+      dependentMonthsTotal: depMonthsTotal,
       insuranceAmount: baseInsurance,
       additionalDependents: debouncedInputs.additionalDependents,
       additionalPension: debouncedInputs.additionalPension,
@@ -194,7 +221,7 @@ export const InteractiveTaxSimulator: React.FC = () => {
     return () => {
       isMounted = false;
     };
-  }, [debouncedInputs, activeProfile?.id, baseGrossIncome, baseTaxWithheld, dependents.length, baseInsurance, baselineCalc]);
+  }, [debouncedInputs, activeProfile?.id, activeProfile?.taxYear, baseGrossIncome, baseTaxWithheld, depMonthsTotal, baseInsurance, baselineCalc]);
 
   // 4. Tính toán mức độ tiết kiệm (Delta giữa Hiện trạng và Sau tối ưu)
   const currentLiability = baselineCalc?.taxLiability ?? latestAuditResult?.calculation?.taxLiability ?? 0;
@@ -328,11 +355,11 @@ export const InteractiveTaxSimulator: React.FC = () => {
                 <span>Thêm NPT:</span>
               </label>
               <span className="text-xs font-mono font-bold text-emerald-700 bg-emerald-100/60 px-2 py-0.5 rounded-md">
-                +{additionalDependents} người ({formatMoneyVND(additionalDependents * activeSettings.dependentMonthly * 12)}/năm)
+                +{additionalDependents} người ({formatMoneyVND(additionalDependents * effectiveDependentMonthly * 12)}/năm)
               </span>
             </div>
             <p className="text-[11px] text-slate-500 leading-snug">
-              Giảm trừ {formatMoneyVND(activeSettings.dependentMonthly)}/tháng/người theo luật hiện hành.
+              Giảm trừ {formatMoneyVND(effectiveDependentMonthly)}/tháng/người theo luật áp dụng kỳ {effectiveTaxYear} (cấu hình bản thân {formatMoneyVND(effectivePersonalMonthly)}/tháng).
             </p>
           </div>
 
@@ -543,8 +570,8 @@ export const InteractiveTaxSimulator: React.FC = () => {
                   🎉 Bạn sẽ tiết kiệm được {formatMoneyVND(taxSavings)} tiền thuế TNCN!
                 </h4>
                 <p className="text-xs text-emerald-100 mt-0.5 leading-relaxed">
-                  {additionalDependents > 0 && `Đăng ký thêm ${additionalDependents} người phụ thuộc giúp bạn được giảm thêm ${formatMoneyVND(additionalDependents * activeSettings.dependentMonthly * 12)} thu nhập tính thuế. `}
-                  {additionalPension > 0 && `Đóng ${formatMoneyVND(additionalPension)} quỹ hưu trí tự nguyện được trừ trực tiếp trước khi tính biểu 7 bậc.`}
+                  {additionalDependents > 0 && `Đăng ký thêm ${additionalDependents} người phụ thuộc giúp bạn được giảm thêm ${formatMoneyVND(additionalDependents * effectiveDependentMonthly * 12)} thu nhập tính thuế. `}
+                  {additionalPension > 0 && `Đóng ${formatMoneyVND(additionalPension)} quỹ hưu trí tự nguyện được trừ trực tiếp trước khi tính biểu ${bracketCountLabel}.`}
                 </p>
               </div>
             </div>
@@ -575,7 +602,7 @@ export const InteractiveTaxSimulator: React.FC = () => {
             >
               <div className="flex items-center gap-2">
                 <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400" />
-                <span>Xem phân bổ 7 bậc thuế lũy tiến theo số liệu mô phỏng</span>
+                <span>Xem phân bổ {bracketCountLabel} thuế lũy tiến theo số liệu mô phỏng</span>
               </div>
               {isDetailsExpanded ? (
                 <ChevronUp className="w-4 h-4 text-slate-400" />
@@ -611,7 +638,7 @@ export const InteractiveTaxSimulator: React.FC = () => {
                     <tfoot className="border-t-2 border-slate-300 font-mono font-extrabold bg-slate-100/70">
                       <tr>
                         <td className="py-2 px-2 font-bold text-slate-900 font-sans" colSpan={2}>
-                          Tổng cộng nghĩa vụ 7 bậc
+                          Tổng cộng nghĩa vụ {bracketCountLabel}
                         </td>
                         <td className="py-2 px-2 text-center font-sans text-slate-500">-</td>
                         <td className="py-2 px-2 text-right text-slate-900">
@@ -633,7 +660,7 @@ export const InteractiveTaxSimulator: React.FC = () => {
                   </div>
                   <ul className="list-disc list-inside space-y-1 text-slate-600 pl-1 leading-relaxed">
                     <li>
-                      <strong>Thuế TNCN phát sinh cả năm ({formatMoneyVND(simulatedCalc.taxLiability)}):</strong> Là tổng nghĩa vụ thuế lũy tiến cộng dồn từ 7 bậc theo Điều 22 Luật Thuế TNCN.
+                      <strong>Thuế TNCN phát sinh cả năm ({formatMoneyVND(simulatedCalc.taxLiability)}):</strong> Là tổng nghĩa vụ thuế lũy tiến cộng dồn từ {bracketCountLabel} theo Luật Thuế TNCN.
                     </li>
                     <li>
                       <strong>Thuế TNCN đã khấu trừ tại nguồn ({formatMoneyVND(simulatedCalc.taxDeducted)}):</strong> Là tổng số thuế các đơn vị chi trả đã trích nộp Kho Bạc trong năm.

@@ -12,6 +12,7 @@ import type { IncomeSourceDto } from '../../types/business.types';
 
 interface IncomeSourceItemCardProps {
   source: IncomeSourceDto;
+  isReadOnly?: boolean;
   onEdit: (source: IncomeSourceDto) => void;
   onDelete: (id: string, name: string) => void;
   onViewScan?: (source: IncomeSourceDto) => void;
@@ -19,6 +20,7 @@ interface IncomeSourceItemCardProps {
 
 export const IncomeSourceItemCard: React.FC<IncomeSourceItemCardProps> = ({
   source,
+  isReadOnly = false,
   onEdit,
   onDelete,
   onViewScan
@@ -30,6 +32,9 @@ export const IncomeSourceItemCard: React.FC<IncomeSourceItemCardProps> = ({
 
   const isLabor = source.category === 'salary_contract';
   const isFreelance = source.category === 'freelance_10pct';
+  const titleLower = (source.contractTitle || '').toLowerCase();
+  const isCapital = !isLabor && !isFreelance && (titleLower.includes('đầu tư') || titleLower.includes('cổ tức'));
+  const displayWithholdingRate = Number(source.withholdingRate || (isFreelance ? 10 : 5));
 
   return (
     <div className="bg-white border border-slate-200/90 rounded-2xl p-5 shadow-xs space-y-4 hover:border-slate-300 transition-all">
@@ -50,7 +55,6 @@ export const IncomeSourceItemCard: React.FC<IncomeSourceItemCardProps> = ({
                 {source.payerName}
               </h3>
 
-              {/* Category Badge */}
               {isLabor ? (
                 <span className="bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-semibold px-2 py-0.5 rounded-full">
                   HĐLĐ Lũy tiến
@@ -59,9 +63,13 @@ export const IncomeSourceItemCard: React.FC<IncomeSourceItemCardProps> = ({
                 <span className="bg-purple-50 text-purple-700 border border-purple-200 text-[10px] font-semibold px-2 py-0.5 rounded-full">
                   Vãng lai khấu trừ 10%
                 </span>
+              ) : isCapital ? (
+                <span className="bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-semibold px-2 py-0.5 rounded-full">
+                  Đầu tư vốn / Cổ tức
+                </span>
               ) : (
                 <span className="bg-slate-100 text-slate-700 border border-slate-200 text-[10px] font-semibold px-2 py-0.5 rounded-full">
-                  Nguồn thu nhập khác
+                  Cho thuê tài sản / Khác
                 </span>
               )}
 
@@ -104,24 +112,28 @@ export const IncomeSourceItemCard: React.FC<IncomeSourceItemCardProps> = ({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => onEdit(source)}
-            className="px-2.5 py-1 text-xs text-slate-600 hover:text-[#046a4e] hover:bg-slate-100 rounded-lg font-medium flex items-center gap-1 cursor-pointer transition-colors"
-            title="Chỉnh sửa thông tin nguồn thu nhập"
-          >
-            <Pencil className="w-3.5 h-3.5 text-slate-400" />
-            <span>Sửa</span>
-          </button>
+          {!isReadOnly && (
+            <>
+              <button
+                type="button"
+                onClick={() => onEdit(source)}
+                className="px-2.5 py-1 text-xs text-slate-600 hover:text-[#046a4e] hover:bg-slate-100 rounded-lg font-medium flex items-center gap-1 cursor-pointer transition-colors"
+                title="Chỉnh sửa thông tin nguồn thu nhập"
+              >
+                <Pencil className="w-3.5 h-3.5 text-slate-400" />
+                <span>Sửa</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => onDelete(source.id, source.payerName)}
-            title="Xóa nguồn thu nhập này"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
-          >
-            <Trash2 className="w-4 h-4" />
-          </button>
+              <button
+                type="button"
+                onClick={() => onDelete(source.id, source.payerName)}
+                title="Xóa nguồn thu nhập này"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -163,7 +175,7 @@ export const IncomeSourceItemCard: React.FC<IncomeSourceItemCardProps> = ({
               Tỷ lệ khấu trừ áp dụng:
             </span>
             <div className="text-sm sm:text-base font-extrabold text-slate-700 font-mono">
-              {source.withholdingRate || 10}% <span className="text-xs font-medium text-slate-500">(Theo Thông tư 111/2013)</span>
+              {displayWithholdingRate}% <span className="text-xs font-medium text-slate-500">(Theo Thông tư 111/2013)</span>
             </div>
           </div>
         )}

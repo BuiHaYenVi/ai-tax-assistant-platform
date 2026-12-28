@@ -23,11 +23,20 @@ import {
 import type { ScreenType } from '../App';
 import { useAuth } from '../contexts/AuthContext';
 import { useTaxFiling } from '../contexts/TaxFilingContext';
+import { useToast } from '../contexts/ToastContext';
 import { adminApi } from '../services/admin.api';
+import { profileApi } from '../services/profile.api';
+import { taxDeclarationApi } from '../services/tax-declaration.api';
+import { documentApi } from '../services/document.api';
+import { auditApi } from '../services/audit.api';
 import { cleanPayerName, build02QttXml, downloadXmlFile, get02QttXmlFileName } from '../utils/xmlExporter';
 import { printSettlementReport, downloadSettlementPdfFile, getSettlementPdfFileName } from '../utils/pdfReportExporter';
-import { resolveProfileObligation, resolveTaxSettlement } from '../utils/taxSettlementUtils';
+import {
+  resolveProfileObligation,
+  resolvePersonalUnitRate,
+} from '../utils/taxSettlementUtils';
 import type { TaxSettlementExportData } from '../types/export.types';
+import type { AuditRunResultDto, DependentDto, IncomeSourceDto, TaxDocumentDto } from '../types/business.types';
 
 interface SettlementHistoryPageProps {
   onNavigate?: (screen: ScreenType) => void;
@@ -61,6 +70,8 @@ export interface SettlementRecord {
   summaryNote: string;
   isRealProfile: boolean;
   isReference?: boolean;
+  filingStatus?: string;
+  canExportOfficial?: boolean;
   stepsTimeline: {
     name: string;
     date: string;
@@ -136,6 +147,7 @@ export const SettlementHistoryPage: React.FC<SettlementHistoryPageProps> = ({
   onNavigateToWizard2
 }) => {
   const { user } = useAuth();
+  const { toast } = useToast();
   const {
     activeProfile,
     selectedTaxYear,
@@ -151,8 +163,9 @@ export const SettlementHistoryPage: React.FC<SettlementHistoryPageProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedRecord, setSelectedRecord] = useState<SettlementRecord | null>(null);
   const [switchingRecordId, setSwitchingRecordId] = useState<string | null>(null);
+  const [exportingRecordId, setExportingRecordId] = useState<string | null>(null);
   const [showSampleReference, setShowSampleReference] = useState(false);
-  const [dynamicPersonalYearly, setDynamicPersonalYearly] = useState<number>(132000000);
+  const [dynamicPersonalYearly, setDynamicPersonalYearly] = useState<number>(186000000);
   const [dynamicExemptionThreshold, setDynamicExemptionThreshold] = useState<number>(50000);
 
   useEffect(() => {
@@ -242,6 +255,11 @@ export const SettlementHistoryPage: React.FC<SettlementHistoryPageProps> = ({
         receiptFileName: `Phieu_Giai_Trinh_QTT_TNCN_${user?.mst || user?.cccd || 'CA_NHAN'}_${activeYear}.pdf`,
         summaryNote,
         isRealProfile: true,
+        filingStatus: activeProfile.filingStatus,
+        canExportOfficial:
+          ['ready_to_file', 'submitted', 'accepted', 'refund_processed'].includes(
+            activeProfile.filingStatus
+          ) && Number(latestAuditResult?.rulesFailedCount || 0) === 0,
         stepsTimeline: [
           {
             name: `Khai báo người phụ thuộc (${dependents.length} người)`,
@@ -295,6 +313,10 @@ export const SettlementHistoryPage: React.FC<SettlementHistoryPageProps> = ({
           payableAmount: payable,
           summaryNote: `Hồ sơ lưu trữ kỳ tính thuế ${p.taxYear} trên hệ thống ThuTra TNCN.`,
           isRealProfile: true,
+          filingStatus: p.filingStatus,
+          canExportOfficial: ['ready_to_file', 'submitted', 'accepted', 'refund_processed'].includes(
+            p.filingStatus
+          ),
           stepsTimeline: [
             { name: 'Khởi tạo hồ sơ', date: 'Đã hoàn tất', done: true },
             { name: 'Khai báo số liệu', date: 'Đã hoàn tất', done: true },
@@ -380,17 +402,79 @@ export const SettlementHistoryPage: React.FC<SettlementHistoryPageProps> = ({
     return missing;
   }, [user]);
 
-  // Chuẩn bị dữ liệu xuất hồ sơ chuẩn XML / PDF
-  const prepareExportDataForRecord = (record: SettlementRecord): TaxSettlementExportData => {
+  const prepareExportDataForRecordAsync = async (
+    record: SettlementRecord
+  ): Promise<TaxSettlementExportData> => {
     const isCurrentActive = record.id === activeProfile?.id;
-    const calc = isCurrentActive ? latestAuditResult?.calculation : undefined;
-    const fin = isCurrentActive ? activeProfile?.financialSummary : undefined;
-    const obligation = isCurrentActive
-      ? resolveProfileObligation(calc, fin)
-      : resolveTaxSettlement({
-          taxLiability: record.actualTaxDue,
-          taxDeducted: record.taxWithheld,
-        });
+    let targetProfile = isCurrentActive ? activeProfile : undefined;
+    let targetIncomes: IncomeSourceDto[] = isCurrentActive ? incomeSources : [];
+    let targetDependents: DependentDto[] = isCurrentActive ? dependents : [];
+    let targetDocuments: TaxDocumentDto[] = isCurrentActive ? documents : [];
+    let targetAudit: AuditRunResultDto | null = isCurrentActive ? latestAuditResult : null;
+
+    if (record.isRealProfile && !isCurrentActive) {
+      const [profRes, incRes, depRes, docRes, histRes] = await Promise.all([
+        profileApi.getProfileById(record.id).catch(() => null),
+        taxDeclarationApi.getIncomeSources(record.id).catch(() => ({ data: [] as IncomeSourceDto[] })),
+        taxDeclarationApi.getDependents(record.id).catch(() => ({ data: [] as DependentDto[] })),
+        documentApi.getDocuments({ profileId: record.id }).catch(() => ({ data: { documents: [] as TaxDocumentDto[] } })),
+        auditApi.getAuditHistory(record.id).catch(() => ({ data: [] as AuditRunResultDto[] })),
+      ]);
+
+      if (profRes?.success && profRes.data) {
+        targetProfile = profRes.data;
+      }
+      targetIncomes = incRes?.data || [];
+      targetDependents = depRes?.data || [];
+      targetDocuments = docRes?.data?.documents || [];
+      const firstRun = histRes?.data?.[0] || null;
+      if (firstRun) {
+        if (firstRun.findings && firstRun.findings.length > 0 && firstRun.calculation) {
+          targetAudit = firstRun;
+        } else {
+          try {
+            const reportRes = await auditApi.getAuditReport(firstRun.auditRunId);
+            if (reportRes.success && reportRes.data) {
+              const rawRun: any = reportRes.data.auditRun || firstRun;
+              targetAudit = {
+                ...firstRun,
+                calculation: rawRun.calculation || firstRun.calculation,
+                findings: reportRes.data.findings || firstRun.findings || [],
+              };
+            }
+          } catch {
+            targetAudit = firstRun;
+          }
+        }
+      }
+    }
+
+    const calc = targetAudit?.calculation;
+    const fin = targetProfile?.financialSummary;
+    const yearPersonalYearly = resolvePersonalUnitRate(record.year, dynamicPersonalYearly / 12) * 12;
+    const personalDeduction = calc?.personalDeduction ?? fin?.personalDeductionAmount ?? yearPersonalYearly;
+    const dependentDeduction = calc?.dependentDeduction ?? fin?.dependentDeductionAmount ?? 0;
+    const insuranceDeduction = calc?.insuranceDeduction ?? fin?.insuranceDeductionAmount ?? 0;
+    const charityDeduction = calc?.charityDeduction ?? fin?.charityDeductionAmount ?? 0;
+    const voluntaryPensionDeduction =
+      calc?.voluntaryPensionDeduction ?? fin?.voluntaryPensionDeduction ?? 0;
+    const totalDeductions =
+      calc?.totalDeductions ??
+      (personalDeduction +
+        dependentDeduction +
+        insuranceDeduction +
+        charityDeduction +
+        voluntaryPensionDeduction);
+    const grossIncome = calc?.grossIncome ?? fin?.totalTaxableIncome ?? record.totalTaxableIncome;
+    const taxableIncome = calc?.taxableIncome ?? fin?.assessableIncome ?? Math.max(0, grossIncome - totalDeductions);
+    const obligation = resolveProfileObligation(
+      calc,
+      fin || {
+        taxPayable: record.actualTaxDue,
+        taxWithheldTotal: record.taxWithheld,
+        isExemptUnder50k: false,
+      }
+    );
 
     return {
       taxpayer: {
@@ -400,19 +484,19 @@ export const SettlementHistoryPage: React.FC<SettlementHistoryPageProps> = ({
         phone: user?.phone?.trim() || '',
         email: user?.email?.trim() || '',
         address: user?.address?.trim() || '',
-        taxDepartmentCode: activeProfile?.taxDepartmentCode || user?.taxDepartmentCode || '',
-        taxDepartmentName: record.taxOffice || '',
+        taxDepartmentCode: targetProfile?.taxDepartmentCode || user?.taxDepartmentCode || '',
+        taxDepartmentName: targetProfile?.taxDepartmentName || record.taxOffice || '',
       },
       financial: {
         taxYear: record.year,
-        grossIncome: record.totalTaxableIncome,
-        personalDeduction: calc?.personalDeduction || fin?.personalDeductionAmount || dynamicPersonalYearly,
-        dependentDeduction: calc?.dependentDeduction || fin?.dependentDeductionAmount || 0,
-        insuranceDeduction: calc?.insuranceDeduction || fin?.insuranceDeductionAmount || 0,
-        charityDeduction: calc?.charityDeduction || fin?.charityDeductionAmount || 0,
-        voluntaryPensionDeduction: calc?.voluntaryPensionDeduction || 0,
-        totalDeductions: calc?.totalDeductions || (fin?.personalDeductionAmount || dynamicPersonalYearly),
-        taxableIncome: calc?.taxableIncome || Math.max(0, record.totalTaxableIncome - (fin?.personalDeductionAmount || dynamicPersonalYearly)),
+        grossIncome,
+        personalDeduction,
+        dependentDeduction,
+        insuranceDeduction,
+        charityDeduction,
+        voluntaryPensionDeduction,
+        totalDeductions,
+        taxableIncome,
         taxLiability: obligation.taxLiability,
         taxDeducted: obligation.taxDeducted,
         taxRefund: obligation.taxRefund,
@@ -422,61 +506,60 @@ export const SettlementHistoryPage: React.FC<SettlementHistoryPageProps> = ({
         appliedBracket: calc?.appliedBracket || 1,
         bracketDetails: calc?.bracketDetails || [],
       },
-      incomeSources: isCurrentActive ? incomeSources : ([
-        {
-          id: `inc-${record.year}`,
-          profileId: record.id,
-          userId: user?.id || 'usr-1',
-          category: 'salary_contract' as const,
-          payerName: record.companyName || 'Tổ chức chi trả',
-          payerMst: record.companyMst || '',
-          totalIncomeGross: record.totalTaxableIncome,
-          totalTaxableIncome: record.totalTaxableIncome,
-          taxWithheld: record.taxWithheld,
-          insuranceDeduction: 0,
-          isActiveInDecember: true,
-          workingMonthsCount: 12,
-          withholdingRate: 10,
-          applyPersonalDeduction: true,
-          personalDeductionMonths: 12,
-          hasWithholdingCert: true,
-          isSelfCommitted: false,
-          notes: 'Dữ liệu lưu trữ năm trước',
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        }
-      ] as any[]),
-      dependents: isCurrentActive ? dependents : [],
-      documents: isCurrentActive ? documents : [],
-      findings: isCurrentActive ? (latestAuditResult?.findings || []) : [],
-      auditRunId: latestAuditResult?.auditRunId || `AUDIT-${record.year}-ARCHIVED`,
+      incomeSources: targetIncomes,
+      dependents: targetDependents,
+      documents: targetDocuments,
+      findings: targetAudit?.findings || [],
+      auditRunId: targetAudit?.auditRunId || `AUDIT-${record.year}-ARCHIVED`,
       exportTimestamp: new Date().toISOString(),
     };
   };
 
-  // Tải tệp XML chuẩn của Tổng cục Thuế
-  const handleDownloadXml = (record: SettlementRecord) => {
+  const guardExportAllowed = (record: SettlementRecord): boolean => {
+    if (record.isRealProfile && !record.canExportOfficial) {
+      toast.error(
+        'Hồ sơ chưa đủ điều kiện xuất tờ khai chính thức',
+        'Vui lòng hoàn tất thẩm tra 15 quy tắc và khắc phục toàn bộ lỗi vi phạm (không còn trạng thái nháp) trước khi xuất XML/PDF.'
+      );
+      return false;
+    }
+    return true;
+  };
+
+  const handleDownloadXml = async (record: SettlementRecord) => {
+    if (!guardExportAllowed(record) || exportingRecordId) return;
+    setExportingRecordId(record.id);
     try {
-      const exportData = prepareExportDataForRecord(record);
+      const exportData = await prepareExportDataForRecordAsync(record);
       const xmlContent = build02QttXml(exportData);
       const fileName = get02QttXmlFileName(exportData.taxpayer, record.year);
       downloadXmlFile(xmlContent, fileName);
+      toast.success('Đã xuất tệp XML 02/QTT-TNCN thành công.', fileName);
     } catch (err) {
       console.error('Lỗi tải XML tờ khai:', err);
-      alert('Không thể tạo tệp XML tờ khai lúc này.');
+      toast.error('Không thể tạo tệp XML tờ khai lúc này.');
+    } finally {
+      setExportingRecordId(null);
     }
   };
 
-  // Tải hoặc in Phiếu tổng hợp giải trình quyết toán thuế PDF
   const handleDownloadPdf = async (record: SettlementRecord) => {
+    if (!guardExportAllowed(record) || exportingRecordId) return;
+    setExportingRecordId(record.id);
     try {
-      const exportData = prepareExportDataForRecord(record);
+      const exportData = await prepareExportDataForRecordAsync(record);
       const fileName = getSettlementPdfFileName(exportData.taxpayer, record.year);
-      await downloadSettlementPdfFile(exportData, fileName);
-    } catch {
-      // Fallback mở cửa sổ in ấn
-      const exportData = prepareExportDataForRecord(record);
-      printSettlementReport(exportData);
+      try {
+        await downloadSettlementPdfFile(exportData, fileName);
+        toast.success('Đã xuất báo cáo giải trình PDF thành công.', fileName);
+      } catch {
+        printSettlementReport(exportData);
+      }
+    } catch (err) {
+      console.error('Lỗi xuất báo cáo PDF:', err);
+      toast.error('Không thể tạo báo cáo giải trình PDF lúc này.');
+    } finally {
+      setExportingRecordId(null);
     }
   };
 
@@ -955,8 +1038,14 @@ export const SettlementHistoryPage: React.FC<SettlementHistoryPageProps> = ({
 
                     <button
                       type="button"
-                      onClick={() => handleDownloadXml(record)}
-                      className="bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold px-3.5 py-2.5 rounded-xl transition-colors shadow-2xs flex items-center gap-1.5 cursor-pointer"
+                      disabled={Boolean(record.isRealProfile && !record.canExportOfficial) || exportingRecordId === record.id}
+                      onClick={() => void handleDownloadXml(record)}
+                      title={
+                        record.isRealProfile && !record.canExportOfficial
+                          ? 'Chỉ cho phép xuất tờ khai khi hồ sơ đã thẩm tra xong và không còn lỗi vi phạm'
+                          : 'Xuất tờ khai XML 02/QTT-TNCN'
+                      }
+                      className="bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold px-3.5 py-2.5 rounded-xl transition-colors shadow-2xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       <FileCode className="w-3.5 h-3.5 text-emerald-600" />
                       <span>Xuất XML 02/QTT</span>
@@ -964,8 +1053,14 @@ export const SettlementHistoryPage: React.FC<SettlementHistoryPageProps> = ({
 
                     <button
                       type="button"
-                      onClick={() => handleDownloadPdf(record)}
-                      className="bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold px-3.5 py-2.5 rounded-xl transition-colors shadow-2xs flex items-center gap-1.5 cursor-pointer"
+                      disabled={Boolean(record.isRealProfile && !record.canExportOfficial) || exportingRecordId === record.id}
+                      onClick={() => void handleDownloadPdf(record)}
+                      title={
+                        record.isRealProfile && !record.canExportOfficial
+                          ? 'Chỉ cho phép xuất báo cáo khi hồ sơ đã thẩm tra xong và không còn lỗi vi phạm'
+                          : 'Xuất báo cáo giải trình PDF'
+                      }
+                      className="bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold px-3.5 py-2.5 rounded-xl transition-colors shadow-2xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       <FileText className="w-3.5 h-3.5 text-indigo-600" />
                       <span>Báo cáo giải trình PDF</span>

@@ -33,14 +33,15 @@ export const TaxForecastPage: React.FC<TaxForecastPageProps> = ({
   onNavigateToChatbot
 }) => {
   const { toast } = useToast();
-  const { 
-    activeProfile, 
-    incomeSources, 
-    dependents, 
-    latestAuditResult, 
-    createNewProfile, 
+  const {
+    activeProfile,
+    selectedTaxYear,
+    incomeSources,
+    dependents,
+    latestAuditResult,
+    createNewProfile,
     addIncomeSource,
-    executeAudit 
+    executeAudit
   } = useTaxFiling();
 
   // Modals state
@@ -79,18 +80,32 @@ export const TaxForecastPage: React.FC<TaxForecastPageProps> = ({
     try {
       let targetProfileId = activeProfile?.id;
       if (!targetProfileId) {
-        const created = await createNewProfile(2025, '105', 'Cục Thuế TP Hồ Chí Minh');
+        const created = await createNewProfile(selectedTaxYear || 2025, '105', 'Cục Thuế TP Hồ Chí Minh');
         targetProfileId = created.id;
       }
 
+      const category = data.category === 'labor'
+        ? 'salary_contract'
+        : data.category === 'freelance'
+          ? 'freelance_10pct'
+          : 'other';
+      const workingMonthsCount = Math.min(12, Math.max(1, Number(data.monthsWorked || 12)));
+
       await addIncomeSource({
         profileId: targetProfileId,
+        category,
         payerName: data.companyName || 'Công ty chi trả thu nhập',
         payerMst: data.taxCode || '0300123456',
+        workingMonthsCount,
+        periodStartDate: data.periodStartDate,
+        periodEndDate: data.periodEndDate,
+        isActiveInDecember: data.isActiveInDecember,
         totalIncomeGross: data.totalIncome,
         totalTaxableIncome: data.totalIncome,
         taxWithheld: data.taxWithheld,
         insuranceDeduction: data.insuranceDeduction || 0,
+        applyPersonalDeduction: data.applyPersonalDeduction,
+        personalDeductionMonths: data.applyPersonalDeduction ? workingMonthsCount : 0,
       });
 
       setIsAddIncomeOpen(false);

@@ -11,7 +11,7 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { adminApi } from '../../services/admin.api';
-import { resolveTaxSettlement } from '../../utils/taxSettlementUtils';
+import { resolveTaxSettlement, resolvePersonalUnitRate } from '../../utils/taxSettlementUtils';
 
 interface TaxForecastBannerProps {
   taxYear?: number;
@@ -47,25 +47,27 @@ export const TaxForecastBanner: React.FC<TaxForecastBannerProps> = ({
   onViewFormula,
   onOpenEtaxPortal
 }) => {
-  const [personalConfig, setPersonalConfig] = useState({
-    monthly: 11000000,
-    yearly: 132000000,
-  });
+  const isLegacyYear = taxYear <= 2025;
+  const [dynamicPersonalMonthly, setDynamicPersonalMonthly] = useState<number | null>(null);
 
   useEffect(() => {
     let isMounted = true;
     adminApi.getPublicSettings()
       .then((res) => {
-        if (isMounted && res.success && res.data) {
-          setPersonalConfig({
-            monthly: Number(res.data.personalDeductionMonthly) || 11000000,
-            yearly: Number(res.data.personalDeductionYearly) || 132000000,
-          });
+        if (isMounted && res.success && res.data?.personalDeductionMonthly) {
+          setDynamicPersonalMonthly(Number(res.data.personalDeductionMonthly));
         }
       })
       .catch(() => {});
     return () => { isMounted = false; };
   }, []);
+
+  const effectivePersonalMonthly = resolvePersonalUnitRate(taxYear, dynamicPersonalMonthly);
+  const personalConfig = {
+    monthly: effectivePersonalMonthly,
+    yearly: effectivePersonalMonthly * 12,
+  };
+  const bracketLabel = isLegacyYear ? '7 bậc' : '5 bậc';
 
   const obligation = resolveTaxSettlement({
     taxLiability: realTaxPayable,
@@ -233,7 +235,7 @@ export const TaxForecastBanner: React.FC<TaxForecastBannerProps> = ({
               <div className="flex items-center justify-between text-slate-600 gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <Coins className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <span className="whitespace-nowrap">Thuế TNCN thực tế theo 7 bậc:</span>
+                  <span className="whitespace-nowrap">Thuế TNCN thực tế theo {bracketLabel}:</span>
                 </div>
                 <span className="font-bold text-slate-900 font-mono whitespace-nowrap">
                   {formatMoneyVND(realTaxPayable)}

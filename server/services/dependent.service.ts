@@ -6,6 +6,8 @@
 import { PoolClient } from 'pg';
 import { dependentRepository } from '../repositories/dependent.repository';
 import { profileRepository } from '../repositories/profile.repository';
+import { settingService } from './setting.service';
+import { TaxCalculatorEngine } from '../engines/tax-calculator.engine';
 import { 
   DependentDbEntity, 
   CreateDependentDto, 
@@ -57,10 +59,31 @@ export class DependentService {
     return defaultVal;
   }
 
-  /**
-   * Chuyển đổi Entity cơ sở dữ liệu sang Response DTO
-   */
-  private mapToResponseDto(entity: DependentDbEntity): DependentResponseDto {
+  private async resolveDependentMonthlyRate(
+    client: PoolClient,
+    taxYear?: number | null
+  ): Promise<number> {
+    if (taxYear !== undefined && taxYear !== null && taxYear <= 2025) {
+      return 4400000;
+    }
+    try {
+      const publicSettings = await settingService.getPublicSettings(client);
+      const resolved = TaxCalculatorEngine.resolveConfigForTaxYear(
+        { dependentMonthly: publicSettings.dependentDeductionMonthly },
+        taxYear
+      );
+      return Number(resolved.dependentMonthly || 6200000);
+    } catch {
+      return 6200000;
+    }
+  }
+
+  private mapToResponseDto(entity: DependentDbEntity, resolvedMonthlyRate?: number): DependentResponseDto {
+    const monthsApplied = Math.min(12, Math.max(0, Number(entity.months_applied || 0)));
+    const monthlyDeduction = resolvedMonthlyRate ?? Number(entity.monthly_deduction || 4400000);
+    const totalDeduction = resolvedMonthlyRate !== undefined
+      ? monthsApplied * monthlyDeduction
+      : Number(entity.total_deduction || monthsApplied * monthlyDeduction);
     return {
       id: entity.id,
       profileId: entity.profile_id,
@@ -75,9 +98,9 @@ export class DependentService {
       isValidCqt: entity.is_valid_cqt,
       startMonth: entity.start_month,
       endMonth: entity.end_month,
-      monthsApplied: Number(entity.months_applied),
-      monthlyDeduction: Number(entity.monthly_deduction || 4400000),
-      totalDeduction: Number(entity.total_deduction || 0),
+      monthsApplied,
+      monthlyDeduction,
+      totalDeduction,
       commitmentChecked: entity.commitment_checked,
       proofDocumentId: entity.proof_document_id,
       createdAt: entity.created_at,
@@ -85,10 +108,6 @@ export class DependentService {
     };
   }
 
-
-  /**
-   * Lấy danh sách người phụ thuộc thuộc một hồ sơ thuế
-   */
   public async getDependents(
     user: UserContext,
     profileId: string,
@@ -99,8 +118,9 @@ export class DependentService {
       throw new NotFoundError('Không tìm thấy hồ sơ thuế hoặc bạn không có quyền truy cập vào hồ sơ này.');
     }
 
+    const monthlyRate = await this.resolveDependentMonthlyRate(client, profile.tax_year);
     const list = await dependentRepository.findAllByProfileId(client, profileId);
-    return list.map((item) => this.mapToResponseDto(item));
+    return list.map((item) => this.mapToResponseDto(item, monthlyRate));
   }
 
   /**
@@ -117,7 +137,15 @@ export class DependentService {
     const rawRelation = dto.relationType || (dto as any).relation_type || (dto as any).relationship || (dto as any).relation;
     const relationTitle = dto.relationTitle || (dto as any).relation_title || (dto as any).relation || null;
     const rawCccd = dto.cccd || (dto as any).id_number || (dto as any).idNumber || (dto as any).citizen_id || '';
-    const monthsApplied = Number(dto.monthsApplied || (dto as any).deduction_months || (dto as any).months_applied || (dto as any).months || 12);
+    const rawMonths =
+      dto.monthsApplied ??
+      (dto as any).deduction_months ??
+      (dto as any).months_applied ??
+      (dto as any).months;
+    const monthsApplied =
+      rawMonths !== undefined && rawMonths !== null && String(rawMonths).trim() !== ''
+        ? Number(rawMonths)
+        : 12;
     const rawStartMonth = dto.startMonth || (dto as any).from_month || (dto as any).start_month;
     const rawEndMonth = dto.endMonth || (dto as any).to_month || (dto as any).end_month;
     const mst = dto.mst || (dto as any).tax_code || (dto as any).taxCode || null;
@@ -134,7 +162,7 @@ export class DependentService {
     const relationType = this.normalizeRelationType(rawRelation);
 
     // Ràng buộc số tháng giảm trừ trong năm [1, 12]
-    if (!monthsApplied || isNaN(monthsApplied) || monthsApplied < 1 || monthsApplied > 12) {
+    if (!Number.isInteger(monthsApplied) || monthsApplied < 1 || monthsApplied > 12) {
       throw new ValidationError('Số tháng đăng ký giảm trừ người phụ thuộc phải từ 1 đến 12 tháng.');
     }
 
@@ -157,17 +185,34 @@ export class DependentService {
       );
     }
 
-    // Chuẩn hóa định dạng startMonth & endMonth (YYYY-MM)
     const taxYear = profile.tax_year || 2025;
     const startMonth = this.normalizeMonthYear(rawStartMonth, `${taxYear}-01`);
     const endMonth = this.normalizeMonthYear(rawEndMonth, `${taxYear}-12`);
+    const monthlyDeduction = await this.resolveDependentMonthlyRate(client, taxYear);
 
-    // Kiểm tra chống trùng lặp CCCD trong cùng hồ sơ
     const existing = await dependentRepository.findByProfileAndCccd(client, profileId, cleanCccd);
     if (existing) {
       throw new ConflictError(
         `Người phụ thuộc có số CCCD ${cleanCccd} đã được đăng ký giảm trừ trong hồ sơ này. Không được kê khai trùng lặp.`
       );
+    }
+
+    const cleanMst = mst ? String(mst).trim().replace(/\D/g, '') : '';
+    if (cleanMst) {
+      const dupMstRes = await client.query(
+        `SELECT id FROM dependents
+         WHERE profile_id = $1
+           AND mst IS NOT NULL
+           AND REGEXP_REPLACE(mst, '\\D', '', 'g') = $2
+           AND (user_id = current_app_user_id() OR is_super_admin())
+         LIMIT 1`,
+        [profileId, cleanMst]
+      );
+      if (dupMstRes.rows.length > 0) {
+        throw new ConflictError(
+          `Người phụ thuộc có mã số thuế ${cleanMst} đã được đăng ký giảm trừ trong hồ sơ này. Không được kê khai trùng lặp.`
+        );
+      }
     }
 
     const created = await dependentRepository.create(client, user.id, {
@@ -183,14 +228,14 @@ export class DependentService {
       startMonth,
       endMonth,
       monthsApplied,
+      monthlyDeduction,
       commitmentChecked: dto.commitmentChecked !== undefined ? dto.commitmentChecked : true,
       proofDocumentId: dto.proofDocumentId || undefined,
     });
 
-    // Kích hoạt đồng bộ tổng tiền giảm trừ gia cảnh vào tax_profiles
     await profileRepository.syncFinancialTotals(client, profileId);
 
-    return this.mapToResponseDto(created);
+    return this.mapToResponseDto(created, monthlyDeduction);
   }
 
   /**
@@ -236,7 +281,7 @@ export class DependentService {
       ? Number((dto as any).deduction_months)
       : undefined;
 
-    if (monthsApplied !== undefined && (isNaN(monthsApplied) || monthsApplied < 1 || monthsApplied > 12)) {
+    if (monthsApplied !== undefined && (!Number.isInteger(monthsApplied) || monthsApplied < 1 || monthsApplied > 12)) {
       throw new ValidationError('Số tháng đăng ký giảm trừ người phụ thuộc phải từ 1 đến 12 tháng.');
     }
 
@@ -247,6 +292,31 @@ export class DependentService {
       if (!/^\d{12}$/.test(cleanCccd)) {
         throw new ValidationError('Số CCCD/Mã định danh cá nhân người phụ thuộc phải đúng 12 chữ số.');
       }
+      const dupCccd = await dependentRepository.findByProfileAndCccd(client, existing.profile_id, cleanCccd);
+      if (dupCccd && dupCccd.id !== id) {
+        throw new ConflictError(
+          `Người phụ thuộc có số CCCD ${cleanCccd} đã được đăng ký giảm trừ trong hồ sơ này. Không được kê khai trùng lặp.`
+        );
+      }
+    }
+
+    const cleanMst = dto.mst !== undefined ? String(dto.mst || '').trim().replace(/\D/g, '') : '';
+    if (cleanMst) {
+      const dupMstRes = await client.query(
+        `SELECT id FROM dependents
+         WHERE profile_id = $1
+           AND id <> $2::uuid
+           AND mst IS NOT NULL
+           AND REGEXP_REPLACE(mst, '\\D', '', 'g') = $3
+           AND (user_id = current_app_user_id() OR is_super_admin())
+         LIMIT 1`,
+        [existing.profile_id, id, cleanMst]
+      );
+      if (dupMstRes.rows.length > 0) {
+        throw new ConflictError(
+          `Người phụ thuộc có mã số thuế ${cleanMst} đã được đăng ký giảm trừ trong hồ sơ này. Không được kê khai trùng lặp.`
+        );
+      }
     }
 
     const rawRelation = dto.relationType || (dto as any).relation_type || (dto as any).relationship || (dto as any).relation;
@@ -255,6 +325,8 @@ export class DependentService {
     const fullName = (dto.fullName || (dto as any).full_name || (dto as any).name || undefined)?.trim();
     const startMonth = dto.startMonth ? this.normalizeMonthYear(dto.startMonth, existing.start_month) : undefined;
     const endMonth = dto.endMonth ? this.normalizeMonthYear(dto.endMonth, existing.end_month) : undefined;
+
+    const monthlyDeduction = await this.resolveDependentMonthlyRate(client, profile?.tax_year);
 
     const updated = await dependentRepository.update(client, id, {
       ...dto,
@@ -265,16 +337,16 @@ export class DependentService {
       startMonth: startMonth || dto.startMonth,
       endMonth: endMonth || dto.endMonth,
       monthsApplied,
+      monthlyDeduction,
     });
 
     if (!updated) {
       throw new NotFoundError('Không tìm thấy người phụ thuộc để cập nhật.');
     }
 
-    // Đồng bộ lại tổng giảm trừ vào tax_profiles
     await profileRepository.syncFinancialTotals(client, existing.profile_id);
 
-    return this.mapToResponseDto(updated);
+    return this.mapToResponseDto(updated, monthlyDeduction);
   }
 
   /**

@@ -276,34 +276,34 @@ export const initialAdminRules: AdminRule[] = [
 ];
 
 export interface TaxParametersConfig {
-  personalDeductionMonthly: number; // 11,000,000
-  personalDeductionYearly: number; // 132,000,000
-  dependentDeductionMonthly: number; // 4,400,000
-  dependentDeductionYearly: number; // 52,800,000
-  baseSalary: number; // 2,340,000 (from 01/07/2024)
-  maxInsuranceMultiplier: number; // 20
-  regionalMinWageZone1: number; // 4,960,000
-  socialInsuranceRate: number; // 8%
-  healthInsuranceRate: number; // 1.5%
-  unemploymentInsuranceRate: number; // 1%
-  withholdingFlatRate: number; // 10%
-  withholdingThreshold: number; // 2,000,000
-  exemptionThreshold: number; // 50,000
+  personalDeductionMonthly: number;
+  personalDeductionYearly: number;
+  dependentDeductionMonthly: number;
+  dependentDeductionYearly: number;
+  baseSalary: number;
+  maxInsuranceMultiplier: number;
+  regionalMinWageZone1: number;
+  socialInsuranceRate: number;
+  healthInsuranceRate: number;
+  unemploymentInsuranceRate: number;
+  withholdingFlatRate: number;
+  withholdingThreshold: number;
+  exemptionThreshold: number;
 }
 
 export const defaultTaxParameters: TaxParametersConfig = {
-  personalDeductionMonthly: 11000000,
-  personalDeductionYearly: 132000000,
-  dependentDeductionMonthly: 4400000,
-  dependentDeductionYearly: 52800000,
-  baseSalary: 2340000,
+  personalDeductionMonthly: 15500000,
+  personalDeductionYearly: 186000000,
+  dependentDeductionMonthly: 6200000,
+  dependentDeductionYearly: 74400000,
+  baseSalary: 2530000,
   maxInsuranceMultiplier: 20,
-  regionalMinWageZone1: 4960000,
+  regionalMinWageZone1: 5310000,
   socialInsuranceRate: 8.0,
   healthInsuranceRate: 1.5,
   unemploymentInsuranceRate: 1.0,
   withholdingFlatRate: 10.0,
-  withholdingThreshold: 2000000,
+  withholdingThreshold: 5000000,
   exemptionThreshold: 50000
 };
 

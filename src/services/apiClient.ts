@@ -223,9 +223,10 @@ axiosInstance.interceptors.response.use(
         ApiErrorCode.INTERNAL_SERVER_ERROR
       );
       const errors = errorPayload?.errors;
+      const responseData = (errorPayload as { data?: unknown } | undefined)?.data;
 
       return Promise.reject(
-        new ApiClientError(message, statusCode, errorCode, errors, error)
+        new ApiClientError(message, statusCode, errorCode, errors, error, responseData)
       );
     }
 
@@ -308,10 +309,11 @@ export const apiClient = {
     url: string, 
     formData: FormData, 
     onUploadProgress?: (progressEvent: AxiosProgressEvent) => void,
-    config?: AxiosRequestConfig
+    config?: AxiosRequestConfig,
+    timeoutMs?: number
   ): Promise<ApiResponse<T>> {
     const res = await axiosInstance.post<ApiResponse<T>>(url, formData, {
-      timeout: 90000,
+      timeout: timeoutMs ?? config?.timeout ?? 90000,
       ...config,
       onUploadProgress,
     });

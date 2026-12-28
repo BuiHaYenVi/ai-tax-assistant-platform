@@ -18,7 +18,14 @@ export const Step3Header: React.FC<Step3HeaderProps> = ({
   onHotlineClick,
   onStepClick
 }) => {
-  const { activeProfile } = useTaxFiling();
+  const { activeProfile, selectedTaxYear, dependents, documents, latestAuditResult } = useTaxFiling();
+  const verifiedDocsCount = documents.filter((d) => d.verificationStatus !== 'unverified').length;
+  const taxYear = activeProfile?.taxYear || selectedTaxYear || new Date().getFullYear();
+  const findings = latestAuditResult?.findings || [];
+  const failedCount = findings.filter((f) => String(f.status || '').toUpperCase() === 'FAILED').length;
+  const warningCount = findings.filter((f) => String(f.status || '').toUpperCase() === 'WARNING').length;
+  const passedCount = findings.filter((f) => String(f.status || '').toUpperCase() === 'PASSED').length;
+  const totalRules = latestAuditResult?.totalRulesScanned || 15;
 
   return (
     <div className="bg-white border border-slate-200/90 rounded-2xl p-3.5 shadow-2xs space-y-3 mb-4">
@@ -27,7 +34,7 @@ export const Step3Header: React.FC<Step3HeaderProps> = ({
         <div className="flex items-center gap-2">
           <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
           <span className="font-bold text-slate-800 text-xs sm:text-sm">
-            Quy trình quyết toán 3 bước • Bước 3: Xuất hồ sơ &amp; eTax (Kỳ thuế {activeProfile?.taxYear || 2025})
+            Quy trình quyết toán 3 bước • Bước 3: Xuất hồ sơ &amp; eTax (Kỳ thuế {taxYear})
           </span>
         </div>
         <div className="flex items-center gap-2 self-end sm:self-auto">
@@ -70,7 +77,7 @@ export const Step3Header: React.FC<Step3HeaderProps> = ({
                     BƯỚC 1
                   </span>
                   <span className="bg-emerald-100 text-emerald-800 text-[9px] font-semibold px-1.5 py-0.2 rounded-full">
-                    1 NPT hợp lệ
+                    {dependents.length} NPT hợp lệ
                   </span>
                 </div>
                 <h4 className="font-bold text-slate-900 text-xs truncate">
@@ -93,7 +100,7 @@ export const Step3Header: React.FC<Step3HeaderProps> = ({
                     BƯỚC 2
                   </span>
                   <span className="bg-emerald-100 text-emerald-800 text-[9px] font-semibold px-1.5 py-0.2 rounded-full">
-                    2 chứng từ đã đối soát
+                    {documents.length > 0 ? `${verifiedDocsCount}/${documents.length} chứng từ đã đối soát` : '0 chứng từ'}
                   </span>
                 </div>
                 <h4 className="font-bold text-slate-900 text-xs truncate">
@@ -115,8 +122,22 @@ export const Step3Header: React.FC<Step3HeaderProps> = ({
                   <span className="text-[10px] font-bold text-[#046a4e] uppercase tracking-wider">
                     BƯỚC 3 (HIỆN TẠI)
                   </span>
-                  <span className="bg-emerald-100 text-emerald-800 text-[9px] font-bold px-1.5 py-0.2 rounded-full">
-                    15 Rules Scanner - Hoàn thuế
+                  <span
+                    className={`text-[9px] font-bold px-1.5 py-0.2 rounded-full ${
+                      failedCount > 0
+                        ? 'bg-rose-100 text-rose-800'
+                        : warningCount > 0
+                        ? 'bg-amber-100 text-amber-800'
+                        : 'bg-emerald-100 text-emerald-800'
+                    }`}
+                  >
+                    {findings.length > 0
+                      ? failedCount > 0
+                        ? `${failedCount} vi phạm • ${warningCount} cảnh báo`
+                        : warningCount > 0
+                        ? `${warningCount} cảnh báo • ${passedCount}/${totalRules} đạt`
+                        : `${passedCount}/${totalRules} Rules Đạt`
+                      : `${totalRules} Rules Scanner`}
                   </span>
                 </div>
                 <h4 className="font-extrabold text-slate-900 text-xs truncate">

@@ -93,6 +93,9 @@ export interface AuditContext {
     id: string;
     payerName: string;
     payerMst: string;
+    incomeType?: string;
+    category?: string;
+    monthsWorked?: number;
     totalIncomeGross: number;
     totalTaxableIncome: number;
     taxWithheld: number;
@@ -132,6 +135,7 @@ export interface AuditContext {
     unemploymentInsuranceRate?: number;
     taxBrackets?: Array<{ bracket: number; min: number; max: number | null; rate: number }>;
   };
+  activeRuleCodes?: string[];
 }
 
 /**

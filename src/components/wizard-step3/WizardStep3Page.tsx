@@ -19,7 +19,11 @@ import {
 import type { TaxSettlementExportData } from '../../types/export.types';
 import { build02QttXml, downloadXmlFile, get02QttXmlFileName } from '../../utils/xmlExporter';
 import { printSettlementReport, downloadSettlementPdfFile, getSettlementPdfFileName } from '../../utils/pdfReportExporter';
-import { resolveProfileObligation } from '../../utils/taxSettlementUtils';
+import {
+  resolveProfileObligation,
+  resolvePersonalUnitRate,
+  calculateEligibleDependentDeduction,
+} from '../../utils/taxSettlementUtils';
 import { adminApi } from '../../services/admin.api';
 
 interface WizardStep3PageProps {
@@ -38,7 +42,8 @@ export const WizardStep3Page: React.FC<WizardStep3PageProps> = ({
   const { user } = useAuth();
   const { toast, clearAllToasts } = useToast();
   const { 
-    activeProfile, 
+    activeProfile,
+    selectedTaxYear,
     incomeSources, 
     dependents, 
     documents, 
@@ -52,17 +57,24 @@ export const WizardStep3Page: React.FC<WizardStep3PageProps> = ({
   const [isSuccessModalOpen, setIsSuccessModalOpen] = useState(false);
   const [auditRunId, setAuditRunId] = useState<string | null>(null);
 
-  // Trạng thái xuất file & quét lại quy tắc
   const [isExportingXml, setIsExportingXml] = useState(false);
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [isExportingSchedule, setIsExportingSchedule] = useState(false);
   const [isRescanningAudit, setIsRescanningAudit] = useState(false);
 
-  // Cờ ref lưu trữ profileId đã hoàn tất audit để chặn lặp vô hạn và chống React 18 Strict Mode
   const hasAuditedRef = useRef<string | null>(null);
   const profileId = activeProfile?.id;
   const filingStatus = activeProfile?.filingStatus;
-  const [dynamicPersonalYearly, setDynamicPersonalYearly] = useState<number>(132000000);
+  const isProfileLocked = ['submitted', 'accepted', 'refund_processed'].includes(filingStatus || '');
+  const activeFindings = latestAuditResult?.findings || [];
+  const failedRuleCodes = activeFindings
+    .filter((f) => String(f.status || '').toUpperCase() === 'FAILED')
+    .map((f) => f.ruleCode);
+  const warningRulesCount = activeFindings.filter(
+    (f) => String(f.status || '').toUpperCase() === 'WARNING'
+  ).length;
+  const [dynamicPersonalMonthly, setDynamicPersonalMonthly] = useState<number>(15500000);
+  const [dynamicDependentMonthly, setDynamicDependentMonthly] = useState<number>(6200000);
   const [dynamicExemptionThreshold, setDynamicExemptionThreshold] = useState<number>(50000);
 
   useEffect(() => {
@@ -70,8 +82,11 @@ export const WizardStep3Page: React.FC<WizardStep3PageProps> = ({
     adminApi.getPublicSettings()
       .then((res) => {
         if (!isMounted || !res.success || !res.data) return;
-        if (res.data.personalDeductionYearly) {
-          setDynamicPersonalYearly(Number(res.data.personalDeductionYearly));
+        if (res.data.personalDeductionMonthly) {
+          setDynamicPersonalMonthly(Number(res.data.personalDeductionMonthly));
+        }
+        if (res.data.dependentDeductionMonthly) {
+          setDynamicDependentMonthly(Number(res.data.dependentDeductionMonthly));
         }
         if (res.data.exemptionThreshold !== undefined && res.data.exemptionThreshold !== null) {
           setDynamicExemptionThreshold(Number(res.data.exemptionThreshold));
@@ -85,7 +100,6 @@ export const WizardStep3Page: React.FC<WizardStep3PageProps> = ({
     };
   }, []);
 
-  // Tự động kích hoạt kiểm tra 15 rules từ Backend (chạy DUY NHẤT 1 LẦN cho mỗi profileId khi chưa chốt nộp)
   useEffect(() => {
     const isImmutable = ['submitted', 'accepted', 'refund_processed'].includes(filingStatus || '');
     if (!profileId || isImmutable || hasAuditedRef.current === profileId) {
@@ -124,7 +138,7 @@ export const WizardStep3Page: React.FC<WizardStep3PageProps> = ({
   }, [profileId, filingStatus]);
 
   const handleRescanAudit = async () => {
-    if (!profileId || isRescanningAudit) return;
+    if (!profileId || isRescanningAudit || isProfileLocked) return;
     setIsRescanningAudit(true);
     try {
       const res = await executeAudit();
@@ -151,12 +165,9 @@ export const WizardStep3Page: React.FC<WizardStep3PageProps> = ({
     }
   };
 
-  // Đồng bộ auditRunId từ context nếu đã có sẵn từ phiên chạy trước
   useEffect(() => {
-    if (latestAuditResult?.auditRunId && !auditRunId) {
-      setAuditRunId(latestAuditResult.auditRunId);
-    }
-  }, [latestAuditResult?.auditRunId, auditRunId]);
+    setAuditRunId(latestAuditResult?.auditRunId || null);
+  }, [profileId, latestAuditResult?.auditRunId]);
 
   const missingPersonalFields = React.useMemo(() => {
     const missing: string[] = [];
@@ -184,11 +195,19 @@ export const WizardStep3Page: React.FC<WizardStep3PageProps> = ({
   const prepareExportData = (): TaxSettlementExportData => {
     const calc = latestAuditResult?.calculation;
     const fin = activeProfile?.financialSummary;
-    const taxYear = activeProfile?.taxYear || 2024;
+    const taxYear = activeProfile?.taxYear || new Date().getFullYear();
+
+    const effectivePersonalYearly = resolvePersonalUnitRate(taxYear, dynamicPersonalMonthly) * 12;
+    const depSummary = calculateEligibleDependentDeduction(
+      dependents,
+      taxYear,
+      dynamicDependentMonthly,
+      activeProfile?.id
+    );
 
     const grossIncome = calc ? calc.grossIncome : (fin?.totalTaxableIncome || 0);
-    const personalDeduction = calc ? calc.personalDeduction : (fin?.personalDeductionAmount || dynamicPersonalYearly);
-    const dependentDeduction = calc ? calc.dependentDeduction : (fin?.dependentDeductionAmount || 0);
+    const personalDeduction = calc ? calc.personalDeduction : (fin?.personalDeductionAmount ?? effectivePersonalYearly);
+    const dependentDeduction = calc ? calc.dependentDeduction : (fin?.dependentDeductionAmount ?? depSummary.totalDeduction);
     const insuranceDeduction = calc ? calc.insuranceDeduction : (fin?.insuranceDeductionAmount || 0);
     const charityDeduction = calc ? calc.charityDeduction : (fin?.charityDeductionAmount || 0);
     const voluntaryPensionDeduction = calc ? calc.voluntaryPensionDeduction : (fin?.voluntaryPensionDeduction || 0);
@@ -248,6 +267,20 @@ export const WizardStep3Page: React.FC<WizardStep3PageProps> = ({
    * Xử lý tải tệp tờ khai 02/QTT-TNCN chuẩn XML
    */
   const handleDownloadXml = () => {
+    if (failedRuleCodes.length > 0) {
+      toast.error(
+        'Đang chặn xuất tờ khai XML chính thức',
+        `Hồ sơ còn ${failedRuleCodes.length} quy tắc vi phạm (${failedRuleCodes.join(', ')}). Vui lòng khắc phục trước khi xuất XML.`,
+        5000
+      );
+      return;
+    }
+    if (warningRulesCount > 0) {
+      const confirmed = window.confirm(
+        `Hồ sơ đang có ${warningRulesCount} cảnh báo cần lưu ý. Bạn có xác nhận vẫn tiếp tục xuất tờ khai XML 02/QTT-TNCN?`
+      );
+      if (!confirmed) return;
+    }
     setIsExportingXml(true);
     try {
       notifyMissingPersonalInfoIfAny();
@@ -308,6 +341,20 @@ export const WizardStep3Page: React.FC<WizardStep3PageProps> = ({
    * Xử lý tải Tờ Bảng kê đính kèm 02-1/BK-TNCN
    */
   const handleDownloadSchedule = () => {
+    if (failedRuleCodes.length > 0) {
+      toast.error(
+        'Đang chặn xuất Bảng kê 02-1/BK-TNCN',
+        `Vui lòng xử lý các lỗi vi phạm (${failedRuleCodes.join(', ')}) trước khi xuất file XML.`,
+        5000
+      );
+      return;
+    }
+    if (warningRulesCount > 0) {
+      const confirmed = window.confirm(
+        `Hồ sơ đang có ${warningRulesCount} cảnh báo cần lưu ý. Bạn có xác nhận vẫn tiếp tục tải Bảng kê 02-1/BK-TNCN?`
+      );
+      if (!confirmed) return;
+    }
     setIsExportingSchedule(true);
     try {
       notifyMissingPersonalInfoIfAny();
@@ -324,6 +371,28 @@ export const WizardStep3Page: React.FC<WizardStep3PageProps> = ({
     } finally {
       setIsExportingSchedule(false);
     }
+  };
+
+  const handleOpenEtaxSubmission = () => {
+    if (isProfileLocked) {
+      toast.info('Hồ sơ đã được nộp chính thức', 'Trạng thái hồ sơ đã chốt khóa bất biến.');
+      return;
+    }
+    if (failedRuleCodes.length > 0) {
+      toast.error(
+        'Chặn nộp tờ khai lên eTax',
+        `Còn ${failedRuleCodes.length} quy tắc vi phạm nghiêm trọng (${failedRuleCodes.join(', ')}). Vui lòng khắc phục trước khi nộp.`,
+        5000
+      );
+      return;
+    }
+    if (warningRulesCount > 0) {
+      const confirmed = window.confirm(
+        `Hồ sơ đang có ${warningRulesCount} cảnh báo cần lưu ý. Bạn đã kiểm tra kỹ và muốn tiếp tục mở xác nhận nộp tờ khai eTax?`
+      );
+      if (!confirmed) return;
+    }
+    setIsEtaxSubmitOpen(true);
   };
 
   return (
@@ -346,29 +415,39 @@ export const WizardStep3Page: React.FC<WizardStep3PageProps> = ({
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             {/* Left Column (Main Results, Rules, AI Optimization, Export XML) ~65% */}
             <div className="lg:col-span-8 space-y-4">
-              {/* Part 1: Tax Refund Verdict & Authority Locator */}
+              {isProfileLocked && (
+                <div className="bg-emerald-50 border border-emerald-300 rounded-2xl p-4 text-xs text-emerald-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-2xs">
+                  <div>
+                    <strong className="block font-bold text-sm text-[#046a4e]">
+                      Hồ sơ quyết toán năm {activeProfile?.taxYear || selectedTaxYear} đã được nộp chính thức (Đã khóa)
+                    </strong>
+                    <span className="text-[11px] text-emerald-800">
+                      Trạng thái: {activeProfile?.filingStatus}
+                      {activeProfile?.submissionAckCode ? ` • Mã giao dịch: ${activeProfile.submissionAckCode}` : ''}. Bạn chỉ có thể xem lại báo cáo thẩm tra và tải lưu trữ XML/PDF.
+                    </span>
+                  </div>
+                </div>
+              )}
+
               <TaxRefundBanner auditRunId={auditRunId} />
 
-              {/* Part 2: Rule Engine Scanner (R10 High Risk & R01 Amber Warning) */}
               <RuleEngineWarnings
                 onGoToStep1={onGoToStep1}
                 onGoToStep2={onBackToStep2}
                 onAddDependentMst={() => setIsAddMstOpen(true)}
                 onRescan={handleRescanAudit}
                 isRescanning={isRescanningAudit}
+                isReadOnly={isProfileLocked}
               />
 
-              {/* Part 3: Interactive Tax Simulator (Mô phỏng tối ưu thuế tương tác) */}
               <InteractiveTaxSimulator />
 
-              {/* Part 4: AI Tax Optimizer */}
               <AiTaxOptimizationCard
                 onApplyOptimization={() => {
                   alert('Đã áp dụng phương án tối ưu thuế của Trợ lý AI vào Tờ khai 02/QTT!');
                 }}
               />
 
-              {/* Part 5: Export XML & Settlement PDF Report */}
               <ExportXmlSection
                 onDownloadXml={handleDownloadXml}
                 onWatchVideoGuide={() => setIsTaxSubmissionOpen(true)}
@@ -380,6 +459,8 @@ export const WizardStep3Page: React.FC<WizardStep3PageProps> = ({
                 isExportingSchedule={isExportingSchedule}
                 missingPersonalFields={missingPersonalFields}
                 onUpdatePersonalInfo={onGoToStep1}
+                failedRuleCodes={failedRuleCodes}
+                warningRulesCount={warningRulesCount}
               />
             </div>
 
@@ -394,10 +475,11 @@ export const WizardStep3Page: React.FC<WizardStep3PageProps> = ({
       {/* 3. Footer */}
       <Step3Footer
         onBackStep={onBackToStep2}
-        onSubmitEtax={() => setIsEtaxSubmitOpen(true)}
+        onSubmitEtax={handleOpenEtaxSubmission}
+        isSubmitted={isProfileLocked}
+        failedRulesCount={failedRuleCodes.length}
       />
 
-      {/* 4. Modals */}
       <AddDependentMstModal
         isOpen={isAddMstOpen}
         onClose={() => setIsAddMstOpen(false)}
@@ -413,14 +495,14 @@ export const WizardStep3Page: React.FC<WizardStep3PageProps> = ({
         isOpen={isTaxSubmissionOpen}
         onClose={() => setIsTaxSubmissionOpen(false)}
         taxOffice={activeProfile?.taxDepartmentName || user?.taxDepartmentName || ''}
-        fileName={get02QttXmlFileName(user || {}, activeProfile?.taxYear || 2024)}
+        fileName={get02QttXmlFileName(user || {}, activeProfile?.taxYear || selectedTaxYear || new Date().getFullYear())}
         onDownloadXml={handleDownloadXml}
       />
 
       <TaxSettlementSuccessModal
         isOpen={isSuccessModalOpen}
         onClose={() => setIsSuccessModalOpen(false)}
-        settlementId={`TT-${activeProfile?.taxYear || 2024}-${user?.mst || user?.cccd || 'CA_NHAN'}-QTT`}
+        settlementId={`TT-${activeProfile?.taxYear || selectedTaxYear || new Date().getFullYear()}-${user?.mst || user?.cccd || 'CA_NHAN'}-QTT`}
         refundAmount={resolveProfileObligation(latestAuditResult?.calculation, activeProfile?.financialSummary).taxRefund}
         taxOffice={activeProfile?.taxDepartmentName || user?.taxDepartmentName || ''}
         onDownloadPdf={handleDownloadPdfReport}

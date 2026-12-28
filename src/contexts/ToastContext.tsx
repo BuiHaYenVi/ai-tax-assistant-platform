@@ -29,14 +29,20 @@ export interface SystemNotification {
   metadata?: Record<string, unknown>;
 }
 
+export interface ToastOptions {
+  duration?: number;
+  persistNotification?: boolean;
+}
+
 export interface ToastContextType {
   toast: {
-    success: (message: string, description?: string, duration?: number) => void;
-    error: (message: string, description?: string, duration?: number) => void;
-    warning: (message: string, description?: string, duration?: number) => void;
-    info: (message: string, description?: string, duration?: number) => void;
+    success: (message: string, description?: string, options?: number | ToastOptions) => string;
+    error: (message: string, description?: string, options?: number | ToastOptions) => string;
+    warning: (message: string, description?: string, options?: number | ToastOptions) => string;
+    info: (message: string, description?: string, options?: number | ToastOptions) => string;
+    dismiss: (id: string) => void;
   };
-  showToast: (message: string, type?: ToastType, description?: string) => void;
+  showToast: (message: string, type?: ToastType, description?: string) => string;
   removeToast: (id: string) => void;
   clearAllToasts: () => void;
   notifications: SystemNotification[];
@@ -141,7 +147,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   const pushFloatingToast = useCallback(
-    (type: ToastType, message: string, description?: string, duration = 4500) => {
+    (type: ToastType, message: string, description?: string, duration = 4500): string => {
       const id = `toast-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
       const newToast: ToastItem = {
         id,
@@ -156,6 +162,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           removeToast(id);
         }, duration);
       }
+      return id;
     },
     [removeToast]
   );
@@ -323,46 +330,62 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   const addToast = useCallback(
-    (type: ToastType, message: string, description?: string, duration = 3800) => {
-      pushFloatingToast(type, message, description, duration);
+    (
+      type: ToastType,
+      message: string,
+      description?: string,
+      durationOrOptions: number | ToastOptions = 3800
+    ): string => {
+      const duration =
+        typeof durationOrOptions === 'number'
+          ? durationOrOptions
+          : (durationOrOptions?.duration ?? 3800);
+      const persistNotification =
+        typeof durationOrOptions === 'number'
+          ? true
+          : (durationOrOptions?.persistNotification ?? true);
 
-      const newNotification: SystemNotification = {
-        id: `notif-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-        title: message,
-        message: description || message,
-        type,
-        timestamp: formatNotificationTime(new Date()),
-        createdAt: Date.now(),
-        read: false,
-      };
+      const id = pushFloatingToast(type, message, description, duration);
 
-      setNotifications((prev) => [newNotification, ...prev].slice(0, 50));
+      if (persistNotification) {
+        const newNotification: SystemNotification = {
+          id: `notif-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+          title: message,
+          message: description || message,
+          type,
+          timestamp: formatNotificationTime(new Date()),
+          createdAt: Date.now(),
+          read: false,
+        };
+
+        setNotifications((prev) => [newNotification, ...prev].slice(0, 50));
+      }
+
+      return id;
     },
     [pushFloatingToast]
   );
 
   const toastMethods = useMemo(
     () => ({
-      success: (message: string, description?: string, duration?: number) => {
-        addToast('success', message, description, duration);
-      },
-      error: (message: string, description?: string, duration?: number) => {
-        addToast('error', message, description, duration);
-      },
-      warning: (message: string, description?: string, duration?: number) => {
-        addToast('warning', message, description, duration);
-      },
-      info: (message: string, description?: string, duration?: number) => {
-        addToast('info', message, description, duration);
+      success: (message: string, description?: string, options?: number | ToastOptions) =>
+        addToast('success', message, description, options),
+      error: (message: string, description?: string, options?: number | ToastOptions) =>
+        addToast('error', message, description, options),
+      warning: (message: string, description?: string, options?: number | ToastOptions) =>
+        addToast('warning', message, description, options),
+      info: (message: string, description?: string, options?: number | ToastOptions) =>
+        addToast('info', message, description, options),
+      dismiss: (id: string) => {
+        removeToast(id);
       },
     }),
-    [addToast]
+    [addToast, removeToast]
   );
 
   const showToast = useCallback(
-    (message: string, type: ToastType = 'success', description?: string) => {
-      addToast(type, message, description);
-    },
+    (message: string, type: ToastType = 'success', description?: string) =>
+      addToast(type, message, description),
     [addToast]
   );
 

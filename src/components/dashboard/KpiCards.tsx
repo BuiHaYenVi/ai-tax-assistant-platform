@@ -6,20 +6,26 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { useTaxFiling } from '../../contexts/TaxFilingContext';
-import { resolveProfileObligation } from '../../utils/taxSettlementUtils';
+import {
+  resolveProfileObligation,
+  resolvePersonalUnitRate,
+  calculateEligibleDependentDeduction,
+} from '../../utils/taxSettlementUtils';
 
 interface KpiCardsProps {
   onShowDeductionDetails?: () => void;
 }
 
 export const KpiCards: React.FC<KpiCardsProps> = ({ onShowDeductionDetails }) => {
-  const { activeProfile, incomeSources, dependents } = useTaxFiling();
+  const { activeProfile, selectedTaxYear, incomeSources, dependents } = useTaxFiling();
 
   const financial = activeProfile?.financialSummary;
+  const taxYear = Number(activeProfile?.taxYear || selectedTaxYear || new Date().getFullYear());
+  const depSummary = calculateEligibleDependentDeduction(dependents, taxYear, null, activeProfile?.id);
   const totalTaxableIncome = financial?.totalTaxableIncome ?? 0;
   const taxWithheld = financial?.taxWithheldTotal ?? 0;
-  const personalDeduction = financial?.personalDeductionAmount ?? 132000000;
-  const dependentDeduction = financial?.dependentDeductionAmount ?? (dependents.length * 52800000);
+  const personalDeduction = financial?.personalDeductionAmount ?? resolvePersonalUnitRate(taxYear) * 12;
+  const dependentDeduction = financial?.dependentDeductionAmount ?? depSummary.totalDeduction;
   const insuranceDeduction = financial?.insuranceDeductionAmount ?? 0;
   const totalDeductions = personalDeduction + dependentDeduction + insuranceDeduction + (financial?.charityDeductionAmount ?? 0);
   const obligation = resolveProfileObligation(null, financial);
@@ -146,7 +152,7 @@ export const KpiCards: React.FC<KpiCardsProps> = ({ onShowDeductionDetails }) =>
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
             )}
             <span className="text-slate-600">
-              {taxUnderpaid > 0 ? 'Hạn nộp 30/04/2025' : 'Tối ưu hoàn thuế hợp lệ'}
+              {taxUnderpaid > 0 ? `Hạn nộp 30/04/${taxYear + 1}` : 'Tối ưu hoàn thuế hợp lệ'}
             </span>
           </div>
           <span className="text-slate-600 font-medium">Kho Bạc chi trả</span>

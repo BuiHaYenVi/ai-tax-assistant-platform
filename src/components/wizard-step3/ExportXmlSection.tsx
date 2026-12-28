@@ -25,6 +25,8 @@ interface ExportXmlSectionProps {
   isExportingSchedule?: boolean;
   missingPersonalFields?: string[];
   onUpdatePersonalInfo?: () => void;
+  failedRuleCodes?: string[];
+  warningRulesCount?: number;
 }
 
 export const ExportXmlSection: React.FC<ExportXmlSectionProps> = ({
@@ -38,7 +40,10 @@ export const ExportXmlSection: React.FC<ExportXmlSectionProps> = ({
   isExportingSchedule = false,
   missingPersonalFields = [],
   onUpdatePersonalInfo,
+  failedRuleCodes = [],
+  warningRulesCount = 0,
 }) => {
+  const hasCriticalFailures = failedRuleCodes.length > 0;
   return (
     <div className="bg-white border border-slate-200/90 rounded-2xl p-5 shadow-xs space-y-4">
       {/* 1. Header */}
@@ -57,6 +62,29 @@ export const ExportXmlSection: React.FC<ExportXmlSectionProps> = ({
           </div>
         </div>
       </div>
+
+      {hasCriticalFailures && (
+        <div className="bg-rose-50 border border-rose-300 rounded-xl p-3.5 flex items-start gap-2.5 text-xs text-rose-900">
+          <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+          <div className="space-y-0.5">
+            <div className="font-bold text-rose-950">
+              Đang chặn xuất tờ khai XML chính thức ({failedRuleCodes.join(', ')})
+            </div>
+            <p className="text-[11px] leading-relaxed text-rose-800">
+              Hồ sơ còn {failedRuleCodes.length} quy tắc vi phạm nghiêm trọng. Vui lòng quay lại bước tương ứng để khắc phục và bấm &quot;Quét lại&quot; trước khi xuất tệp XML hoặc nộp lên eTax.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {!hasCriticalFailures && warningRulesCount > 0 && (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 flex items-start gap-2.5 text-xs text-amber-900">
+          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <p className="text-[11px] leading-relaxed">
+            Hồ sơ còn <strong>{warningRulesCount} cảnh báo cần lưu ý</strong>. Bạn vẫn có thể tải XML/PDF và nộp tờ khai sau khi xác nhận đã rà soát kỹ số liệu.
+          </p>
+        </div>
+      )}
 
       {missingPersonalFields.length > 0 && (
         <div className="bg-amber-50 border border-amber-300 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
@@ -111,8 +139,8 @@ export const ExportXmlSection: React.FC<ExportXmlSectionProps> = ({
 
           <button
             onClick={onDownloadXml}
-            disabled={isExportingXml}
-            className="w-full bg-[#046a4e] hover:bg-[#03543e] active:scale-[0.99] disabled:opacity-75 disabled:cursor-not-allowed text-white text-xs font-bold py-2.5 px-3 rounded-xl transition-all shadow-xs flex items-center justify-center gap-2 cursor-pointer"
+            disabled={isExportingXml || hasCriticalFailures}
+            className="w-full bg-[#046a4e] hover:bg-[#03543e] active:scale-[0.99] disabled:opacity-60 disabled:cursor-not-allowed text-white text-xs font-bold py-2.5 px-3 rounded-xl transition-all shadow-xs flex items-center justify-center gap-2 cursor-pointer"
           >
             {isExportingXml ? (
               <>
@@ -142,7 +170,7 @@ export const ExportXmlSection: React.FC<ExportXmlSectionProps> = ({
             </div>
 
             <p className="text-[11px] text-slate-600 leading-relaxed">
-              Xuất phiếu tổng hợp số liệu chi tiết (7 bậc thuế, chứng từ khấu trừ, người phụ thuộc và kết quả 15 quy tắc thẩm tra) kèm dấu xác thực điện tử.
+              Xuất phiếu tổng hợp số liệu chi tiết (biểu thuế lũy tiến, chứng từ khấu trừ, người phụ thuộc và kết quả 15 quy tắc thẩm tra) kèm dấu xác thực điện tử.
             </p>
 
             <span className="text-[10px] text-indigo-700 font-semibold flex items-center gap-1 pt-0.5">

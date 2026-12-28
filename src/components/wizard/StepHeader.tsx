@@ -1,12 +1,14 @@
 import React from 'react';
-import { 
-  Headphones, 
-  Bookmark, 
-  Check, 
+import {
+  Headphones,
+  Bookmark,
+  Check,
   FileSpreadsheet,
   Layers,
   Sparkles
 } from 'lucide-react';
+import { useTaxFiling } from '../../contexts/TaxFilingContext';
+import { calculateEligibleDependentDeduction } from '../../utils/taxSettlementUtils';
 
 interface StepHeaderProps {
   onSaveDraft?: () => void;
@@ -20,6 +22,14 @@ export const StepHeader: React.FC<StepHeaderProps> = ({
   onHotlineClick,
   onStepClick
 }) => {
+  const { activeProfile, selectedTaxYear, dependents, documents } = useTaxFiling();
+  const taxYear = Number(activeProfile?.taxYear || selectedTaxYear || new Date().getFullYear());
+  const eligibleDepCount = calculateEligibleDependentDeduction(
+    dependents,
+    taxYear,
+    null,
+    activeProfile?.id
+  ).eligibleDependents.length;
   return (
     <div className="bg-white border border-slate-200/90 rounded-2xl p-3.5 shadow-2xs space-y-3 mb-4">
       {/* Top action row */}
@@ -70,14 +80,14 @@ export const StepHeader: React.FC<StepHeaderProps> = ({
                     BƯỚC 1
                   </span>
                   <span className="bg-emerald-100 text-emerald-800 text-[9px] font-semibold px-1.5 py-0.2 rounded-full">
-                    1 NPT hợp lệ
+                    {eligibleDepCount} NPT hợp lệ
                   </span>
                 </div>
                 <h4 className="font-bold text-slate-900 text-xs truncate">
                   Người phụ thuộc &amp; Bản thân
                 </h4>
                 <p className="text-[10px] text-slate-400 truncate">
-                  • Đã xác thực CCCD
+                  {eligibleDepCount > 0 ? `• Đã khai báo ${eligibleDepCount} NPT` : '• Kiểm tra thông tin cá nhân'}
                 </p>
               </div>
             </div>
@@ -104,7 +114,7 @@ export const StepHeader: React.FC<StepHeaderProps> = ({
                   Thu nhập &amp; Chứng từ khấu trừ
                 </h4>
                 <p className="text-[10px] text-slate-500 truncate">
-                  Đã tải 2 chứng từ điện tử
+                  Đã tải {documents.length} chứng từ điện tử
                 </p>
               </div>
             </div>

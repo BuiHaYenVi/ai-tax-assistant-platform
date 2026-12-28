@@ -27,6 +27,7 @@ export class DocumentController {
       const dto = {
         docType: req.body.docType,
         taxYear: req.body.taxYear ? parseInt(req.body.taxYear, 10) : undefined,
+        profileId: typeof req.body.profileId === 'string' && req.body.profileId.trim() ? req.body.profileId.trim() : undefined,
       };
 
       const result = await documentService.uploadDocument(req.user, file, dto, req.dbClient);
@@ -65,6 +66,7 @@ export class DocumentController {
         docType: req.query.docType as any,
         status: req.query.status as any,
         taxYear: req.query.taxYear ? parseInt(req.query.taxYear as string, 10) : undefined,
+        profileId: typeof req.query.profileId === 'string' && req.query.profileId.trim() ? req.query.profileId.trim() : undefined,
       };
 
       const result = await documentService.getDocuments(req.user, queryParams, req.dbClient);

@@ -94,8 +94,23 @@ export const adminApi = {
    * Tiền phân tích văn bản luật mới bằng AI trước khi lưu chính thức (Human-in-the-Loop)
    * POST /admin/rag/documents/preview
    */
-  async previewRagDocument(formData: FormData): Promise<ApiResponse<PreviewRagDocumentResponseDto>> {
-    return apiClient.upload<PreviewRagDocumentResponseDto>('/admin/rag/documents/preview', formData);
+  async previewRagDocument(
+    formData: FormData,
+    options?: { ocrStartPage?: number; ocrEndPage?: number }
+  ): Promise<ApiResponse<PreviewRagDocumentResponseDto>> {
+    if (options?.ocrStartPage !== undefined && !formData.has('ocrStartPage')) {
+      formData.append('ocrStartPage', String(options.ocrStartPage));
+    }
+    if (options?.ocrEndPage !== undefined && !formData.has('ocrEndPage')) {
+      formData.append('ocrEndPage', String(options.ocrEndPage));
+    }
+    return apiClient.upload<PreviewRagDocumentResponseDto>(
+      '/admin/rag/documents/preview',
+      formData,
+      undefined,
+      undefined,
+      660000
+    );
   },
 
   /**
@@ -103,7 +118,13 @@ export const adminApi = {
    * POST /admin/rag/documents/upload
    */
   async uploadRagDocument(formData: FormData): Promise<ApiResponse<any>> {
-    return apiClient.upload<any>('/admin/rag/documents/upload', formData);
+    return apiClient.upload<any>('/admin/rag/documents/upload', formData, undefined, undefined, 1200000);
+  },
+
+  async repairRagDocument(id: string): Promise<ApiResponse<any>> {
+    return apiClient.post<any>(`/admin/rag/documents/${id}/repair`, undefined, {
+      timeout: 1200000,
+    });
   },
 
   /**
@@ -222,12 +243,22 @@ export interface PreviewRagDocumentResponseDto {
   contentHash?: string;
   duplicateMatches?: RagDuplicateMatchDto[];
   usedFallback: boolean;
+  extractionMethod?: 'pdf_text' | 'gemini_ocr' | 'tesseract_ocr';
+  ocrTruncated?: boolean;
+  ocrWarnings?: string[];
+  totalPages?: number;
+  ocrStartPage?: number;
+  ocrEndPage?: number;
 }
 
 export const ragApi = {
   getDocuments: () => adminApi.getRagDocuments(),
-  previewDocument: (formData: FormData) => adminApi.previewRagDocument(formData),
+  previewDocument: (
+    formData: FormData,
+    options?: { ocrStartPage?: number; ocrEndPage?: number }
+  ) => adminApi.previewRagDocument(formData, options),
   uploadDocument: (formData: FormData) => adminApi.uploadRagDocument(formData),
+  repairDocument: (id: string) => adminApi.repairRagDocument(id),
   updateDocumentStatus: (
     id: string,
     payload: { isActive?: boolean; effectiveFromYear?: number | null; effectiveToYear?: number | null }

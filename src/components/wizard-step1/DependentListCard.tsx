@@ -14,6 +14,8 @@ import { QuickAddDependentBar } from './QuickAddDependentBar';
 interface DependentListCardProps {
   dependents: Dependent[];
   dependentMonthlyRate?: number;
+  taxYear?: number;
+  isReadOnly?: boolean;
   onOpenAddModal: () => void;
   onEditDependent: (dependent: Dependent) => void;
   onDeleteDependent: (id: string) => void;
@@ -24,7 +26,9 @@ interface DependentListCardProps {
 
 export const DependentListCard: React.FC<DependentListCardProps> = ({
   dependents,
-  dependentMonthlyRate = 4400000,
+  dependentMonthlyRate = 6200000,
+  taxYear = new Date().getFullYear(),
+  isReadOnly = false,
   onOpenAddModal,
   onEditDependent,
   onDeleteDependent,
@@ -67,14 +71,16 @@ export const DependentListCard: React.FC<DependentListCardProps> = ({
           <p className="text-xs text-slate-500 max-w-md mt-1.5 mb-5 leading-relaxed">
             Bạn chưa đăng ký người phụ thuộc nào. Nếu có con nhỏ hoặc cha mẹ ngoài độ tuổi lao động, hãy thêm để được giảm trừ {new Intl.NumberFormat('vi-VN').format(dependentMonthlyRate)} đ/tháng.
           </p>
-          <button
-            type="button"
-            onClick={onOpenAddModal}
-            className="bg-[#046a4e] hover:bg-[#03543e] active:scale-[0.99] text-white text-xs font-semibold px-4 py-2.5 rounded-xl shadow-xs flex items-center gap-1.5 cursor-pointer transition-all"
-          >
-            <UserPlus className="w-4 h-4" />
-            <span>+ Thêm người phụ thuộc đầu tiên</span>
-          </button>
+          {!isReadOnly && (
+            <button
+              type="button"
+              onClick={onOpenAddModal}
+              className="bg-[#046a4e] hover:bg-[#03543e] active:scale-[0.99] text-white text-xs font-semibold px-4 py-2.5 rounded-xl shadow-xs flex items-center gap-1.5 cursor-pointer transition-all"
+            >
+              <UserPlus className="w-4 h-4" />
+              <span>+ Thêm người phụ thuộc đầu tiên</span>
+            </button>
+          )}
         </div>
       ) : (
         <div className="space-y-3.5">
@@ -99,24 +105,25 @@ export const DependentListCard: React.FC<DependentListCardProps> = ({
                 )}
               </div>
 
-              {/* Action Buttons */}
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => onEditDependent(dep)}
-                  className="flex items-center gap-1 text-slate-600 hover:text-[#046a4e] text-xs font-semibold px-2 py-1 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
-                >
-                  <Pencil className="w-3 h-3 text-slate-500" />
-                  <span>Sửa</span>
-                </button>
+              {!isReadOnly && (
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => onEditDependent(dep)}
+                    className="flex items-center gap-1 text-slate-600 hover:text-[#046a4e] text-xs font-semibold px-2 py-1 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
+                  >
+                    <Pencil className="w-3 h-3 text-slate-500" />
+                    <span>Sửa</span>
+                  </button>
 
-                <button
-                  onClick={() => onDeleteDependent(dep.id)}
-                  className="flex items-center gap-1 text-rose-600 hover:text-rose-700 text-xs font-semibold px-2 py-1 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer"
-                >
-                  <Trash2 className="w-3 h-3 text-rose-500" />
-                  <span>Xóa</span>
-                </button>
-              </div>
+                  <button
+                    onClick={() => onDeleteDependent(dep.id)}
+                    className="flex items-center gap-1 text-rose-600 hover:text-rose-700 text-xs font-semibold px-2 py-1 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3 text-rose-500" />
+                    <span>Xóa</span>
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Subcard 3-Column Grid */}
@@ -155,7 +162,7 @@ export const DependentListCard: React.FC<DependentListCardProps> = ({
                 </div>
 
                 <div>
-                  <span className="text-slate-400 text-[11px] block">Thời gian áp dụng năm 2024:</span>
+                  <span className="text-slate-400 text-[11px] block">Thời gian áp dụng năm {taxYear}:</span>
                   <span className="font-bold text-[#046a4e] text-xs">
                     Từ {dep.startMonth} đến {dep.endMonth} ({dep.monthsApplied} tháng)
                   </span>
@@ -180,10 +187,13 @@ export const DependentListCard: React.FC<DependentListCardProps> = ({
               </div>
             </div>
 
-            {/* Bottom Commitment Checkbox */}
-            <div 
-              onClick={() => onToggleCommitment(dep.id)}
-              className="pt-2 border-t border-slate-100 flex items-start gap-2 cursor-pointer group text-[11px] text-slate-600 select-none"
+            <div
+              onClick={() => {
+                if (!isReadOnly) onToggleCommitment(dep.id);
+              }}
+              className={`pt-2 border-t border-slate-100 flex items-start gap-2 text-[11px] text-slate-600 select-none ${
+                isReadOnly ? 'cursor-default opacity-80' : 'cursor-pointer group'
+              }`}
             >
               {dep.commitmentChecked ? (
                 <CheckSquare className="w-4 h-4 text-[#046a4e] shrink-0 mt-0.5" />
@@ -191,7 +201,9 @@ export const DependentListCard: React.FC<DependentListCardProps> = ({
                 <Square className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
               )}
               <p className="leading-relaxed group-hover:text-slate-900 transition-colors">
-                Cam kết mẹ không có thu nhập hoặc thu nhập bình quân tháng trong năm từ tất cả các nguồn không vượt quá 1.000.000 VNĐ theo Điều 9 Thông tư 111/2013/TT-BTC.
+                {taxYear >= 2026
+                  ? 'Cam kết người phụ thuộc không có thu nhập hoặc thu nhập bình quân tháng trong năm từ tất cả các nguồn không vượt quá 3.000.000 VNĐ theo Điều 3 Thông tư 87/2026/TT-BTC.'
+                  : 'Cam kết người phụ thuộc không có thu nhập hoặc thu nhập bình quân tháng trong năm từ tất cả các nguồn không vượt quá 1.000.000 VNĐ theo Điều 9 Thông tư 111/2013/TT-BTC.'}
               </p>
             </div>
           </div>
@@ -199,25 +211,26 @@ export const DependentListCard: React.FC<DependentListCardProps> = ({
       </div>
       )}
 
-      {/* 3. Dashed Add Dependent Card */}
-      <div
-        onClick={onOpenAddModal}
-        className="border-2 border-dashed border-slate-300 hover:border-[#046a4e] hover:bg-emerald-50/20 rounded-2xl p-5 text-center transition-all cursor-pointer group"
-      >
-        <div className="w-10 h-10 rounded-full bg-slate-100 group-hover:bg-emerald-100 group-hover:text-[#046a4e] text-slate-500 flex items-center justify-center mx-auto mb-2 transition-colors">
-          <UserPlus className="w-5 h-5" />
+      {!isReadOnly && (
+        <div
+          onClick={onOpenAddModal}
+          className="border-2 border-dashed border-slate-300 hover:border-[#046a4e] hover:bg-emerald-50/20 rounded-2xl p-5 text-center transition-all cursor-pointer group"
+        >
+          <div className="w-10 h-10 rounded-full bg-slate-100 group-hover:bg-emerald-100 group-hover:text-[#046a4e] text-slate-500 flex items-center justify-center mx-auto mb-2 transition-colors">
+            <UserPlus className="w-5 h-5" />
+          </div>
+          <h4 className="font-extrabold text-[#046a4e] text-xs sm:text-sm">
+            + Thêm người phụ thuộc khác
+          </h4>
+          <p className="text-[11px] text-slate-500 max-w-md mx-auto mt-1 leading-relaxed">
+            Con chưa thành niên (dưới 18 tuổi), con đang theo học đại học, cha mẹ già ngoài độ tuổi lao động hoặc người tàn tật không nơi nương tựa.
+          </p>
         </div>
-        <h4 className="font-extrabold text-[#046a4e] text-xs sm:text-sm">
-          + Thêm người phụ thuộc khác
-        </h4>
-        <p className="text-[11px] text-slate-500 max-w-md mx-auto mt-1 leading-relaxed">
-          Con chưa thành niên (dưới 18 tuổi), con đang theo học đại học, cha mẹ già ngoài độ tuổi lao động hoặc người tàn tật không nơi nương tựa.
-        </p>
-      </div>
+      )}
 
-      {/* 4. Quick Add Bar */}
-      <QuickAddDependentBar 
-        onQuickAdd={onQuickAdd} 
+      <QuickAddDependentBar
+        disabled={isReadOnly}
+        onQuickAdd={onQuickAdd}
         onOpenModalWithPrefill={onOpenModalWithPrefill}
       />
     </div>

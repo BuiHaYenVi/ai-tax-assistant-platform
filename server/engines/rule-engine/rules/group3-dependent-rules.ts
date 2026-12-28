@@ -13,18 +13,30 @@ export class RuleR08WithholdingThreshold implements BaseRule {
     const threshold = isLegacy2025 ? 2000000 : context.systemConfig?.withholdingThreshold ?? 5000000;
     const flatRate = context.systemConfig?.withholdingFlatRate ?? 10;
 
-    const missingWithholdingSources: Array<{ name: string; gross: number; deducted: number }> = [];
+    const missingWithholdingSources: Array<{
+      name: string;
+      gross: number;
+      deducted: number;
+      expectedWithholdingTax: number;
+    }> = [];
     const abnormalSources: Array<{ name: string; rate: number; gross: number; deducted: number }> = [];
 
     for (const src of context.incomeSources) {
-      const gross = Number(src.totalIncomeGross || 0);
+      const sourceKind = src.incomeType || src.category;
+      if (sourceKind === 'salary_contract') {
+        continue;
+      }
+
+      const gross = Number(src.totalTaxableIncome || src.totalIncomeGross || 0);
       const deducted = Number(src.taxWithheld || 0);
+      const expectedWithholdingTax = Math.round((gross * flatRate) / 100);
 
       if (gross >= threshold && deducted === 0) {
         missingWithholdingSources.push({
           name: src.payerName,
           gross,
           deducted,
+          expectedWithholdingTax,
         });
       } else if (gross >= threshold && deducted > 0) {
         const actualRate = (deducted / gross) * 100;
@@ -40,6 +52,10 @@ export class RuleR08WithholdingThreshold implements BaseRule {
     }
 
     if (missingWithholdingSources.length > 0) {
+      const totalExpectedWithholdingTax = missingWithholdingSources.reduce(
+        (sum, item) => sum + item.expectedWithholdingTax,
+        0
+      );
       const legalBasisText =
         threshold >= 5000000
           ? 'Nghị định 253/2026/NĐ-CP'
@@ -50,7 +66,12 @@ export class RuleR08WithholdingThreshold implements BaseRule {
         severity: this.defaultSeverity,
         status: AuditStatus.WARNING,
         message: `Phát hiện ${missingWithholdingSources.length} khoản thu nhập từ ${threshold.toLocaleString('vi-VN')} VNĐ trở lên nhưng chưa được khấu trừ thuế TNCN ${flatRate}% tại nguồn theo ${legalBasisText}.`,
-        details: { missingWithholdingSources, threshold, flatRate },
+        details: {
+          missingWithholdingSources,
+          threshold,
+          flatRate,
+          expectedWithholdingTax: totalExpectedWithholdingTax,
+        },
         suggestedFix: `Kiểm tra việc khấu trừ thuế ${flatRate}% tại nguồn (ngưỡng ${threshold.toLocaleString('vi-VN')} VNĐ/lần) hoặc bổ sung bản cam kết Mẫu 08/CK-TNCN nếu đủ điều kiện.`,
       };
     }
@@ -91,20 +112,29 @@ export class RuleR09CommitmentForm08 implements BaseRule {
       ? 11000000
       : context.systemConfig?.personalMonthly ?? 15500000;
     const yearlyThreshold = personalMonthly * 12;
+    const legalCitation = isLegacy2025
+      ? 'Điểm i Khoản 1 Điều 25 TT 111/2013/TT-BTC & Nghị quyết 954/2020/UBTVQH14'
+      : 'Điểm i Khoản 1 Điều 25 TT 111/2013/TT-BTC & Điều 1 NQ 110/2025/UBTVQH15';
 
     const gross = context.calculation?.grossIncome || 0;
     const taxDeducted = context.calculation?.taxDeducted || 0;
     const singleSourceUnwithheld = context.incomeSources.length === 1 && gross > 0 && taxDeducted === 0;
 
     if (singleSourceUnwithheld && gross > yearlyThreshold) {
+      const src = context.incomeSources[0];
       return {
         ruleCode: this.code,
         ruleName: this.name,
         severity: this.defaultSeverity,
         status: AuditStatus.WARNING,
-        message: `Tổng thu nhập năm (${gross.toLocaleString('vi-VN')} VNĐ) vượt ngưỡng giảm trừ bản thân (${yearlyThreshold.toLocaleString('vi-VN')} VNĐ/năm) nhưng chưa có thuế khấu trừ, không đủ điều kiện lập cam kết Mẫu 08/CK-TNCN.`,
-        details: { grossIncome: gross, yearlyThreshold },
-        suggestedFix: 'Cá nhân phải tự kê khai và nộp bổ sung số thuế TNCN phát sinh thay vì sử dụng Mẫu 08/CK-TNCN.',
+        message: `Tổng thu nhập năm (${gross.toLocaleString('vi-VN')} VNĐ) vượt ngưỡng giảm trừ bản thân (${yearlyThreshold.toLocaleString('vi-VN')} VNĐ/năm) nhưng chưa có thuế khấu trừ, không đủ điều kiện lập cam kết Mẫu 08/CK-TNCN theo ${legalCitation}.`,
+        details: {
+          taxYear: taxYear ?? 'hiện hành',
+          grossIncome: gross,
+          yearlyThreshold,
+          sourceName: `${src.payerName}${src.payerMst ? ` (${src.payerMst})` : ''}`,
+        },
+        suggestedFix: 'Cá nhân phải tự kê khai và nộp bổ sung số thuế TNCN phát sinh hoặc cập nhật lại số thuế đã khấu trừ tại Bước 2.',
       };
     }
 
@@ -113,8 +143,8 @@ export class RuleR09CommitmentForm08 implements BaseRule {
       ruleName: this.name,
       severity: AuditSeverity.INFO,
       status: AuditStatus.PASSED,
-      message: `Điều kiện cam kết miễn khấu trừ (Mẫu 08/CK-TNCN) đối chiếu chuẩn với ngưỡng giảm trừ bản thân ${yearlyThreshold.toLocaleString('vi-VN')} VNĐ/năm.`,
-      details: { yearlyThreshold, grossIncome: gross },
+      message: `Điều kiện cam kết miễn khấu trừ (Mẫu 08/CK-TNCN) đối chiếu chuẩn với ngưỡng giảm trừ bản thân ${yearlyThreshold.toLocaleString('vi-VN')} VNĐ/năm theo ${legalCitation}.`,
+      details: { taxYear: taxYear ?? 'hiện hành', yearlyThreshold, grossIncome: gross },
     };
   }
 }

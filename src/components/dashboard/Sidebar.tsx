@@ -34,7 +34,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onLogoClick
 }) => {
   const { user } = useAuth();
-  const { activeProfile, profilesList } = useTaxFiling();
+  const { activeProfile, profilesList, incomeSources, documents, selectedTaxYear } = useTaxFiling();
+  const currentTaxYear = activeProfile?.taxYear || selectedTaxYear || new Date().getFullYear();
+  const uniquePayersCount = React.useMemo(() => {
+    if (incomeSources.length === 0) return 0;
+    const keys = new Set(
+      incomeSources.map((s) => (s.payerMst || s.payerName || s.id).trim().toLowerCase())
+    );
+    return keys.size;
+  }, [incomeSources]);
 
   const userInitials = React.useMemo(() => {
     if (!user?.fullName) return 'TN';
@@ -69,7 +77,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'Nguồn thu nhập & Chứng từ',
       icon: Layers,
       active: false,
-      badge: '3 cty',
+      badge: `${uniquePayersCount} cty`,
       hasDot: false
     },
     {
@@ -147,11 +155,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div className="flex items-center gap-1.5">
               <span className="font-bold text-slate-900 text-[15px] tracking-tight">ThuTra TNCN</span>
               <span className="bg-emerald-100 text-emerald-800 text-[10px] font-bold px-1.5 py-0.5 rounded-full">
-                2024
+                {currentTaxYear}
               </span>
             </div>
             <p className="text-[11px] text-slate-400 font-normal leading-tight mt-0.5">
-              Hồ sơ: Cần đối soát chứng từ
+              {incomeSources.length === 0 && documents.length === 0
+                ? 'Hồ sơ: Chưa có chứng từ'
+                : activeProfile?.filingStatus === 'submitted' || activeProfile?.filingStatus === 'accepted'
+                  ? 'Hồ sơ: Đã nộp quyết toán'
+                  : documents.some((d) => d.verificationStatus === 'unverified')
+                    ? 'Hồ sơ: Cần đối soát chứng từ'
+                    : 'Hồ sơ: Đã sẵn sàng thẩm tra'}
             </p>
           </div>
         </div>

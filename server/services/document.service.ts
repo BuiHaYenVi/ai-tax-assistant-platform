@@ -126,82 +126,122 @@ export class DocumentService {
     const fileSizeKb = (file.size / 1024).toFixed(1);
     console.log(`[DocumentService Timing - Start] 📥 Bắt đầu xử lý tải tệp "${file.originalname}" (${fileSizeKb} KB, User: ${user.id})`);
 
-    // 1. Tính mã băm SHA-256 của tệp để kiểm tra toàn vẹn
-    const hashStart = Date.now();
-    const fileHash = this.calculateFileSha256(file.path);
-    const hashDuration = Date.now() - hashStart;
-    console.log(`[DocumentService Timing - Hash] 🔑 Tính SHA-256 hoàn tất trong ${hashDuration}ms`);
-
-    // 2. Kích hoạt OCR Service bóc tách dữ liệu
-    const ocrStart = Date.now();
-    const ocrResult = await ocrService.extract(
-      file.path,
-      file.originalname,
-      file.mimetype,
-      docType
-    );
-    const ocrDuration = Date.now() - ocrStart;
-    console.log(`[DocumentService Timing - OCR] 🧠 OCR Service hoàn tất trong ${ocrDuration}ms (Tier: ${ocrResult.extraction_tier}, Fallback: ${ocrResult.is_fallback})`);
-
-    // 2.1. Kiểm tra chống trùng lặp chứng từ (theo file hash hoặc MST + Số chứng từ + Năm tính thuế)
-    const dupCheckStart = Date.now();
-    try {
-      const existingDuplicate = await documentRepository.findDuplicateDocument(client, user.id, {
-        fileHashSha256: fileHash,
-        taxCodeIssuer: ocrResult.tax_code_issuer,
-        documentNumber: ocrResult.document_number,
-        taxYear: ocrResult.tax_year,
-      });
-
-      if (existingDuplicate) {
-        ocrResult.is_duplicate = true;
-        const dupMsg = `Cảnh báo: Phát hiện chứng từ có thể bị trùng lặp với tệp "${existingDuplicate.file_name}" (Số chứng từ: ${ocrResult.document_number || 'N/A'}, MST: ${ocrResult.tax_code_issuer}).`;
-        ocrResult.duplicate_warning = dupMsg;
-        if (!ocrResult.validation_warnings) {
-          ocrResult.validation_warnings = [];
-        }
-        if (!ocrResult.validation_warnings.includes(dupMsg)) {
-          ocrResult.validation_warnings.unshift(dupMsg);
-        }
-        ocrResult.needs_manual_review = true;
-      }
-    } catch (dupErr) {
-      console.warn('[DocumentService] Cảnh báo kiểm tra trùng lặp:', dupErr);
-    }
-    const dupCheckDuration = Date.now() - dupCheckStart;
-
-    // 3. Xác định năm quyết toán thuế & Tự động gắn/tạo Tax Profile
     const profileStart = Date.now();
-    const taxYear = dto.taxYear || ocrResult.tax_year || new Date().getFullYear();
-    const profileId = await documentRepository.ensureTaxProfile(client, user.id, taxYear);
-    const profileDuration = Date.now() - profileStart;
+    const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    let profileId: string | null = null;
+    let resolvedTaxYear = dto.taxYear || new Date().getFullYear();
+    const IMMUTABLE_FILING_STATUSES = ['submitted', 'accepted', 'refund_processed'];
 
-    // 4. Đường dẫn URL tệp phục vụ tải về hoặc xem trước (giữ nguyên file gốc cho chức năng Xem Scan)
-    const relativeFileUrl = `/storage/uploads/documents/${user.id}/${path.basename(file.path)}`;
+    if (dto.profileId && uuidPattern.test(dto.profileId)) {
+      const profileCheck = await client.query<{ id: string; tax_year: number; filing_status: string }>(
+        `SELECT id, tax_year, filing_status FROM tax_profiles WHERE id = $1 AND user_id = $2 LIMIT 1`,
+        [dto.profileId, user.id]
+      );
+      if (profileCheck.rows.length > 0) {
+        if (IMMUTABLE_FILING_STATUSES.includes(profileCheck.rows[0].filing_status)) {
+          try {
+            if (file.path && fs.existsSync(file.path)) {
+              fs.unlinkSync(file.path);
+            }
+          } catch {
+          }
+          throw new ValidationError(
+            `Không thể tải lên chứng từ cho hồ sơ thuế đã nộp hoặc tiếp nhận chính thức (trạng thái: '${profileCheck.rows[0].filing_status}').`
+          );
+        }
+        profileId = profileCheck.rows[0].id;
+        resolvedTaxYear = Number(profileCheck.rows[0].tax_year) || resolvedTaxYear;
+      }
+    }
 
-    // 5. Lưu bản ghi vào cơ sở dữ liệu qua RLS Client
-    const dbSaveStart = Date.now();
-    const createdEntity = await documentRepository.create(client, {
-      userId: user.id,
-      profileId,
-      docType,
-      fileName: file.originalname,
-      fileUrl: relativeFileUrl,
-      fileSizeBytes: file.size,
-      mimeType: file.mimetype,
-      fileHashSha256: fileHash,
-      ocrConfidence: Math.round(ocrResult.confidence_score * 100),
-      ocrExtractedPayload: ocrResult,
-      isDigitalSignatureValid: Boolean(ocrResult.signer_info?.is_valid),
-      certificateSerial: ocrResult.signer_info?.serial,
-      signerOrganization: ocrResult.signer_info?.organization,
-    });
-    const dbSaveDuration = Date.now() - dbSaveStart;
+    try {
+      const hashStart = Date.now();
+      const fileHash = this.calculateFileSha256(file.path);
+      const hashDuration = Date.now() - hashStart;
+      console.log(`[DocumentService Timing - Hash] 🔑 Tính SHA-256 hoàn tất trong ${hashDuration}ms`);
 
-    const totalDuration = Date.now() - uploadOverallStart;
-    console.log(`[DocumentService Timing - Complete] 🎯 Hoàn tất lưu trữ & bóc tách chứng từ trong ${totalDuration}ms (Hash: ${hashDuration}ms, OCR: ${ocrDuration}ms, DupCheck: ${dupCheckDuration}ms, Profile: ${profileDuration}ms, DB: ${dbSaveDuration}ms)`);
+      const ocrStart = Date.now();
+      const ocrResult = await ocrService.extract(
+        file.path,
+        file.originalname,
+        file.mimetype,
+        docType
+      );
+      const ocrDuration = Date.now() - ocrStart;
+      console.log(`[DocumentService Timing - OCR] 🧠 OCR Service hoàn tất trong ${ocrDuration}ms (Tier: ${ocrResult.extraction_tier}, Fallback: ${ocrResult.is_fallback})`);
 
-    return this.mapToResponseDto(createdEntity);
+      if (!profileId) {
+        resolvedTaxYear = dto.taxYear || ocrResult.tax_year || resolvedTaxYear;
+        profileId = await documentRepository.ensureTaxProfile(client, user.id, resolvedTaxYear);
+        const ensuredProfile = await profileRepository.findById(client, profileId);
+        if (ensuredProfile && IMMUTABLE_FILING_STATUSES.includes(ensuredProfile.filing_status)) {
+          throw new ValidationError(
+            `Không thể tải lên chứng từ cho hồ sơ thuế đã nộp hoặc tiếp nhận chính thức (trạng thái: '${ensuredProfile.filing_status}').`
+          );
+        }
+      }
+      const profileDuration = Date.now() - profileStart;
+
+      const dupCheckStart = Date.now();
+      try {
+        const existingDuplicate = await documentRepository.findDuplicateDocument(client, user.id, {
+          profileId,
+          fileHashSha256: fileHash,
+          taxCodeIssuer: ocrResult.tax_code_issuer,
+          documentNumber: ocrResult.document_number,
+          taxYear: resolvedTaxYear,
+        });
+
+        if (existingDuplicate) {
+          ocrResult.is_duplicate = true;
+          const dupMsg = `Cảnh báo: Phát hiện chứng từ có thể bị trùng lặp với tệp "${existingDuplicate.file_name}" (Số chứng từ: ${ocrResult.document_number || 'N/A'}, MST: ${ocrResult.tax_code_issuer}).`;
+          ocrResult.duplicate_warning = dupMsg;
+          if (!ocrResult.validation_warnings) {
+            ocrResult.validation_warnings = [];
+          }
+          if (!ocrResult.validation_warnings.includes(dupMsg)) {
+            ocrResult.validation_warnings.unshift(dupMsg);
+          }
+          ocrResult.needs_manual_review = true;
+        }
+      } catch (dupErr) {
+        console.warn('[DocumentService] Cảnh báo kiểm tra trùng lặp:', dupErr);
+      }
+      const dupCheckDuration = Date.now() - dupCheckStart;
+
+      const relativeFileUrl = `/storage/uploads/documents/${user.id}/${path.basename(file.path)}`;
+
+      const dbSaveStart = Date.now();
+      const createdEntity = await documentRepository.create(client, {
+        userId: user.id,
+        profileId,
+        docType,
+        fileName: file.originalname,
+        fileUrl: relativeFileUrl,
+        fileSizeBytes: file.size,
+        mimeType: file.mimetype,
+        fileHashSha256: fileHash,
+        ocrConfidence: Math.round(ocrResult.confidence_score * 100),
+        ocrExtractedPayload: ocrResult,
+        isDigitalSignatureValid: Boolean(ocrResult.signer_info?.is_valid),
+        certificateSerial: ocrResult.signer_info?.serial,
+        signerOrganization: ocrResult.signer_info?.organization,
+      });
+      const dbSaveDuration = Date.now() - dbSaveStart;
+
+      const totalDuration = Date.now() - uploadOverallStart;
+      console.log(`[DocumentService Timing - Complete] 🎯 Hoàn tất lưu trữ & bóc tách chứng từ trong ${totalDuration}ms (Hash: ${hashDuration}ms, OCR: ${ocrDuration}ms, DupCheck: ${dupCheckDuration}ms, Profile: ${profileDuration}ms, DB: ${dbSaveDuration}ms)`);
+
+      return this.mapToResponseDto(createdEntity);
+    } catch (uploadErr) {
+      try {
+        if (file.path && fs.existsSync(file.path)) {
+          fs.unlinkSync(file.path);
+        }
+      } catch {
+      }
+      throw uploadErr;
+    }
   }
 
   /**
@@ -292,12 +332,21 @@ export class DocumentService {
     dto: ConfirmDocumentDto,
     client: PoolClient
   ): Promise<DocumentResponseDto> {
-    // 1. Kiểm tra tồn tại và quyền sở hữu qua RLS
     const existingDoc = await documentRepository.findById(client, documentId);
     if (!existingDoc) {
       throw new NotFoundError(
         'Không tìm thấy chứng từ thuế cần xác nhận hoặc bạn không có quyền truy cập.'
       );
+    }
+
+    if (existingDoc.profile_id) {
+      const profile = await profileRepository.findById(client, existingDoc.profile_id);
+      const IMMUTABLE_FILING_STATUSES = ['submitted', 'accepted', 'refund_processed'];
+      if (profile && IMMUTABLE_FILING_STATUSES.includes(profile.filing_status)) {
+        throw new ValidationError(
+          `Không thể đối soát/chỉnh sửa chứng từ của hồ sơ thuế đã nộp hoặc tiếp nhận chính thức (trạng thái: '${profile.filing_status}').`
+        );
+      }
     }
 
     // 2. Xác thực số liệu tiền tệ nghiêm ngặt
@@ -538,7 +587,35 @@ export class DocumentService {
       }
     }
 
-    // 2. Xóa bản ghi trong database trước
+    const extractedPayload = (existingDoc.ocr_extracted_payload as any) || {};
+    const rawDocNum =
+      typeof extractedPayload.document_number === 'string'
+        ? extractedPayload.document_number.trim()
+        : '';
+    const unlinkCodes = Array.from(
+      new Set([documentId, rawDocNum].filter((v) => Boolean(v) && v !== 'N/A'))
+    );
+
+    if (unlinkCodes.length > 0) {
+      await client.query(
+        existingDoc.profile_id
+          ? `UPDATE income_sources
+             SET e_certificate_code = NULL,
+                 is_e_certificate_verified = false,
+                 updated_at = CLOCK_TIMESTAMP()
+             WHERE profile_id = $2
+               AND user_id = current_app_user_id()
+               AND e_certificate_code = ANY($1::text[])`
+          : `UPDATE income_sources
+             SET e_certificate_code = NULL,
+                 is_e_certificate_verified = false,
+                 updated_at = CLOCK_TIMESTAMP()
+             WHERE user_id = current_app_user_id()
+               AND e_certificate_code = ANY($1::text[])`,
+        existingDoc.profile_id ? [unlinkCodes, existingDoc.profile_id] : [unlinkCodes]
+      );
+    }
+
     const isDeleted = await documentRepository.deleteById(client, documentId);
     if (!isDeleted) {
       throw new AppError('Xóa chứng từ không thành công trong cơ sở dữ liệu.', 500);

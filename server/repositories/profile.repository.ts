@@ -4,6 +4,7 @@
 // ==============================================================================
 
 import { PoolClient } from 'pg';
+import { TaxCalculatorEngine } from '../engines/tax-calculator.engine';
 import { 
   TaxProfileDbEntity, 
   CreateTaxProfileDto, 
@@ -218,17 +219,30 @@ export class ProfileRepository {
     const totalWithheld = Number(incRes.rows[0]?.total_withheld || 0);
     const totalInsurance = Number(incRes.rows[0]?.total_insurance || 0);
 
-    // 2. Tính tổng giảm trừ từ dependents
+    const profRes = await client.query<{ tax_year: number }>(
+      `SELECT tax_year FROM tax_profiles WHERE id = $1 AND (user_id = current_app_user_id() OR is_super_admin()) LIMIT 1;`,
+      [profileId]
+    );
+    const taxYear = Number(profRes.rows[0]?.tax_year || new Date().getFullYear());
+
+    let monthlyRate = 4400000;
+    if (taxYear >= 2026) {
+      const settingRes = await client.query<{ numeric_value: number | string }>(
+        `SELECT numeric_value FROM system_settings WHERE setting_key = 'dependent_deduction_monthly' AND is_active = true LIMIT 1;`
+      );
+      monthlyRate = Number(settingRes.rows[0]?.numeric_value || 6200000);
+    }
+
     const depQuery = `
-      SELECT 
-        COALESCE(SUM(total_deduction), 0) AS total_dep_deduction
+      SELECT id, profile_id, cccd, mst, is_valid_cqt, months_applied
       FROM dependents
-      WHERE profile_id = $1 AND (user_id = current_app_user_id() OR is_super_admin());
+      WHERE profile_id = $1 AND (user_id = current_app_user_id() OR is_super_admin())
+      ORDER BY created_at ASC;
     `;
     const depRes = await client.query(depQuery, [profileId]);
-    const totalDepDeduction = Number(depRes.rows[0]?.total_dep_deduction || 0);
+    const depSummary = TaxCalculatorEngine.calculateEligibleDependentSummary(depRes.rows || [], profileId);
+    const totalDepDeduction = depSummary.totalMonths * monthlyRate;
 
-    // 3. Cập nhật vào tax_profiles
     const updateQuery = `
       UPDATE tax_profiles
       SET 

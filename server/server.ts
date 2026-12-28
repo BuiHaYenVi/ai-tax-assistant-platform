@@ -24,6 +24,9 @@ async function bootstrap() {
     console.log('------------------------------------------------------------');
   });
 
+  server.requestTimeout = 1260000;
+  server.headersTimeout = 1265000;
+
   deadlineAlertService.startScheduler();
 
   const shutdown = async (signal: string) => {

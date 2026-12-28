@@ -21,9 +21,10 @@ interface RuleEngineWarningsProps {
   onGoToStep2?: () => void;
   onRescan?: () => void;
   isRescanning?: boolean;
+  isReadOnly?: boolean;
 }
 
-type FilterTab = 'issues' | 'all' | 'passed';
+type FilterTab = 'all' | 'failed' | 'warning' | 'passed';
 
 const DETAIL_KEY_LABELS: Record<string, string> = {
   duplicateNumbers: 'Số chứng từ trùng',
@@ -41,15 +42,24 @@ const DETAIL_KEY_LABELS: Record<string, string> = {
   abnormalSources: 'Nguồn thu tỷ lệ bất thường',
   threshold: 'Ngưỡng quy định (VNĐ)',
   sourcesCount: 'Số nguồn thu nhập',
+  personalClaimSourcesCount: 'Số nguồn đăng ký giảm trừ',
+  personalClaimSources: 'Nguồn đăng ký giảm trừ bản thân',
   docsCount: 'Số chứng từ đã tải',
   missingCount: 'Số chứng từ còn thiếu',
   duplicateCccds: 'Số CCCD trùng lặp',
-  invalidDeps: 'Người phụ thuộc thiếu thông tin',
+  duplicateMsts: 'Số MST NPT trùng lặp',
+  duplicateDependents: 'Người phụ thuộc bị trùng lặp',
+  invalidDeps: 'Người phụ thuộc cần bổ sung/xác thực',
   invalidMonths: 'Số tháng giảm trừ không hợp lệ',
   incomeSourcesCount: 'Số nguồn thu nhập',
+  incomeSourceNames: 'Danh sách nguồn thu nhập',
   isAuthorizedFinalization: 'Đăng ký ủy quyền quyết toán',
   refundAmount: 'Số tiền hoàn thuế (VNĐ)',
   taxPayable: 'Số thuế phải nộp thêm (VNĐ)',
+  taxPayableFinal: 'Thuế phải nộp sau miễn (VNĐ)',
+  rawPayable: 'Thuế phát sinh trước miễn (VNĐ)',
+  exemptionThreshold: 'Ngưỡng miễn nộp thêm (VNĐ)',
+  isExemptUnder50k: 'Áp dụng miễn nộp thêm',
   taxYear: 'Năm tính thuế',
   riskFactorsCount: 'Số yếu tố rủi ro',
   multiSources: 'Có nhiều nguồn thu',
@@ -61,22 +71,121 @@ const DETAIL_KEY_LABELS: Record<string, string> = {
   dependentYearly: 'Giảm trừ NPT/năm (VNĐ)',
   dependentsCount: 'Số người phụ thuộc',
   monthlyCap: 'Trần đóng BHXH/BHYT tháng (VNĐ)',
+  maxYearlyDeduction: 'Trần giảm trừ BH năm (VNĐ)',
+  declaredInsurance: 'Bảo hiểm đã kê khai (VNĐ)',
+  insuranceDeduction: 'Bảo hiểm đã khấu trừ (VNĐ)',
+  insuranceSources: 'Nguồn có đóng bảo hiểm',
+  baseSalary: 'Lương cơ sở áp dụng (VNĐ)',
+  multiplier: 'Hệ số trần đóng BH',
+  regionalMinWage: 'Lương tối thiểu vùng I (VNĐ)',
   bhtnCapMonthly: 'Trần đóng BHTN tháng (VNĐ)',
+  monthsWorked: 'Số tháng làm việc tính BH',
+  bhxhBhytRate: 'Tỷ lệ BHXH + BHYT (%)',
+  bhtnRate: 'Tỷ lệ BHTN (%)',
+  cappedInsurance: 'Bảo hiểm hợp lệ sau áp trần (VNĐ)',
+  excessAmount: 'Số tiền vượt trần/tỷ lệ (VNĐ)',
+  maxInsuranceAllowed: 'Bảo hiểm tối đa theo tỷ lệ (VNĐ)',
+  expectedWithholdingTax: 'Thuế 10% dự kiến phải khấu trừ (VNĐ)',
+  estimatedBhtn: 'BHTN ước tính (VNĐ)',
+  maxBhtnYearly: 'Trần BHTN tối đa (VNĐ)',
+  maxBhxhBhytYearly: 'Trần BHXH/BHYT tối đa (VNĐ)',
+  maxTotalInsuranceYearly: 'Tổng trần BH hợp lệ (VNĐ)',
   bracketsCount: 'Số bậc biểu thuế',
+  appliedBracket: 'Bậc thuế cao nhất chạm tới',
+  minRate: 'Thuế suất thấp nhất (%)',
+  maxRate: 'Thuế suất cao nhất (%)',
+  flatRate: 'Thuế suất vãng lai (%)',
+  totalRate: 'Tổng tỷ lệ BH bắt buộc (%)',
+  socialRate: 'Tỷ lệ BHXH (%)',
+  healthRate: 'Tỷ lệ BHYT (%)',
+  unemploymentRate: 'Tỷ lệ BHTN (%)',
   yearlyThreshold: 'Ngưỡng thu nhập năm (VNĐ)',
+  grossIncome: 'Tổng thu nhập chịu thuế (VNĐ)',
+  taxDeducted: 'Tổng thuế đã khấu trừ (VNĐ)',
+  taxLiability: 'Nghĩa vụ thuế phát sinh (VNĐ)',
+  sourceName: 'Nguồn thu nhập',
+  offendingSources: 'Nguồn thu có sai lệch',
+  invalidSources: 'Nguồn thu có số liệu bất thường',
+  totalGross: 'Tổng thu nhập phát sinh (VNĐ)',
+  totalTaxable: 'Tổng thu nhập chịu thuế (VNĐ)',
+  excludedAllowances: 'Phụ cấp/khoản miễn thuế (VNĐ)',
+  charityAmount: 'Đóng góp từ thiện kê khai (VNĐ)',
+  hasCharityDoc: 'Đã có chứng từ từ thiện',
+  totalWithheldSources: 'Thuế khấu trừ từ nguồn thu (VNĐ)',
+  totalWithheldDocs: 'Thuế khấu trừ từ chứng từ (VNĐ)',
+  ruleActive: 'Trạng thái kích hoạt quy tắc',
+  name: 'Đơn vị / Họ tên',
+  cccd: 'CCCD/Định danh',
+  mst: 'MST',
+  gross: 'Thu nhập (VNĐ)',
+  deducted: 'Thuế đã trừ (VNĐ)',
+  months: 'Số tháng',
+  rate: 'Tỷ lệ (%)',
+  reason: 'Lý do',
 };
 
-function formatDetailValue(val: unknown): string {
-  if (val === null || val === undefined) return 'Không có';
+const PLAIN_INTEGER_KEYS = new Set([
+  'taxYear',
+  'bracketsCount',
+  'appliedBracket',
+  'months',
+  'monthsWorked',
+  'multiplier',
+  'sourcesCount',
+  'personalClaimSourcesCount',
+  'dependentsCount',
+  'docsCount',
+  'unverifiedCount',
+  'missingCount',
+  'incomeSourcesCount',
+  'riskFactorsCount',
+]);
+
+const PERCENT_KEYS = new Set([
+  'rate',
+  'flatRate',
+  'totalRate',
+  'socialRate',
+  'healthRate',
+  'unemploymentRate',
+  'bhxhBhytRate',
+  'bhtnRate',
+  'minRate',
+  'maxRate',
+]);
+
+const PLAIN_STRING_KEYS = new Set([
+  'taxYear',
+  'cccd',
+  'mst',
+  'duplicateCccds',
+  'duplicateMsts',
+  'duplicateNumbers',
+  'invalidMsts',
+  'ruleCode',
+]);
+
+function formatDetailValue(val: unknown, key?: string): string {
+  if (val === null || val === undefined || val === '') return 'Không có';
   if (typeof val === 'boolean') return val ? 'Có' : 'Không';
-  if (typeof val === 'number') return new Intl.NumberFormat('vi-VN').format(val);
+  if (typeof val === 'number') {
+    if (key && PLAIN_INTEGER_KEYS.has(key)) return String(val);
+    if (key && PERCENT_KEYS.has(key)) {
+      return `${val.toLocaleString('vi-VN', { maximumFractionDigits: 2 })}%`;
+    }
+    return new Intl.NumberFormat('vi-VN').format(val);
+  }
+  if (typeof val === 'string') {
+    if (key && PLAIN_STRING_KEYS.has(key)) return val;
+    return val;
+  }
   if (Array.isArray(val)) {
     if (val.length === 0) return 'Không có';
     return val
       .map((item) => {
         if (typeof item === 'object' && item !== null) {
           return Object.entries(item)
-            .map(([k, v]) => `${k}: ${formatDetailValue(v)}`)
+            .map(([k, v]) => `${DETAIL_KEY_LABELS[k] || k}: ${formatDetailValue(v, k)}`)
             .join(', ');
         }
         return String(item);
@@ -85,7 +194,7 @@ function formatDetailValue(val: unknown): string {
   }
   if (typeof val === 'object') {
     return Object.entries(val as Record<string, unknown>)
-      .map(([k, v]) => `${k}: ${formatDetailValue(v)}`)
+      .map(([k, v]) => `${DETAIL_KEY_LABELS[k] || k}: ${formatDetailValue(v, k)}`)
       .join(', ');
   }
   return String(val);
@@ -98,10 +207,13 @@ function getRuleSortOrder(finding: RuleExecutionResult): number {
   return 2;
 }
 
-function getTargetStepForRule(ruleCode: string): 1 | 2 {
+function getTargetStepForRule(ruleCode: string): 1 | 2 | 3 {
   const cleanCode = (ruleCode || '').trim().toUpperCase();
-  if (cleanCode === 'R01' || cleanCode === 'R09' || cleanCode === 'R13') {
+  if (cleanCode === 'R02' || cleanCode === 'R03' || cleanCode === 'R13') {
     return 1;
+  }
+  if (cleanCode === 'R15') {
+    return 3;
   }
   return 2;
 }
@@ -111,6 +223,7 @@ export const RuleEngineWarnings: React.FC<RuleEngineWarningsProps> = ({
   onGoToStep2,
   onRescan,
   isRescanning = false,
+  isReadOnly = false,
 }) => {
   const { latestAuditResult, isFilingLoading } = useTaxFiling();
   const rawFindings = latestAuditResult?.findings || [];
@@ -144,37 +257,45 @@ export const RuleEngineWarnings: React.FC<RuleEngineWarningsProps> = ({
     [sortedFindings]
   );
 
-  const failedCount = useMemo(
-    () => sortedFindings.filter((f) => String(f.status || '').toUpperCase() === 'FAILED').length,
+  const failedFindings = useMemo(
+    () => sortedFindings.filter((f) => String(f.status || '').toUpperCase() === 'FAILED'),
     [sortedFindings]
   );
-  const warningCount = useMemo(
-    () => sortedFindings.filter((f) => String(f.status || '').toUpperCase() === 'WARNING').length,
+  const warningFindings = useMemo(
+    () => sortedFindings.filter((f) => String(f.status || '').toUpperCase() === 'WARNING'),
     [sortedFindings]
   );
+  const failedCount = failedFindings.length;
+  const warningCount = warningFindings.length;
   const passedCount = passedFindings.length;
   const hasFindingsData = sortedFindings.length > 0;
   const hasIssues = issueFindings.length > 0;
 
-  const [activeTab, setActiveTab] = useState<FilterTab>(hasIssues ? 'issues' : 'all');
+  const defaultTabForCounts = (failed: number, warning: number): FilterTab => {
+    if (failed > 0) return 'failed';
+    if (warning > 0) return 'warning';
+    return 'all';
+  };
+
+  const [activeTab, setActiveTab] = useState<FilterTab>(() => defaultTabForCounts(failedCount, warningCount));
   const [isExpanded, setIsExpanded] = useState<boolean>(hasIssues);
 
-  // Tự động mở danh sách và chuyển về tab Vi phạm & Cảnh báo khi kết quả audit mới có lỗi/cảnh báo
   useEffect(() => {
     if (hasIssues) {
       setIsExpanded(true);
-      setActiveTab('issues');
+      setActiveTab(defaultTabForCounts(failedCount, warningCount));
     } else {
       setIsExpanded(false);
       setActiveTab('all');
     }
-  }, [hasIssues, latestAuditResult?.auditRunId]);
+  }, [hasIssues, failedCount, warningCount, latestAuditResult?.auditRunId]);
 
   const displayedFindings = useMemo(() => {
-    if (activeTab === 'issues') return issueFindings;
+    if (activeTab === 'failed') return failedFindings;
+    if (activeTab === 'warning') return warningFindings;
     if (activeTab === 'passed') return passedFindings;
     return sortedFindings;
-  }, [activeTab, issueFindings, passedFindings, sortedFindings]);
+  }, [activeTab, failedFindings, warningFindings, passedFindings, sortedFindings]);
 
   const handleNavigateFix = (ruleCode: string) => {
     const targetStep = getTargetStepForRule(ruleCode);
@@ -250,7 +371,7 @@ export const RuleEngineWarnings: React.FC<RuleEngineWarningsProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-center">
-          {onRescan && (
+          {onRescan && !isReadOnly && (
             <button
               type="button"
               onClick={onRescan}
@@ -283,7 +404,7 @@ export const RuleEngineWarnings: React.FC<RuleEngineWarningsProps> = ({
                 : 'Chưa có danh sách chi tiết 15 quy tắc cho phiên này. Bấm "Quét lại" để kiểm tra ngay.'}
             </span>
           </div>
-          {onRescan && (
+          {onRescan && !isReadOnly && (
             <button
               type="button"
               onClick={onRescan}
@@ -365,17 +486,6 @@ export const RuleEngineWarnings: React.FC<RuleEngineWarningsProps> = ({
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => setActiveTab('issues')}
-                className={`px-3 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
-                  activeTab === 'issues'
-                    ? 'bg-rose-600 text-white shadow-2xs'
-                    : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-                }`}
-              >
-                Vi phạm &amp; Cảnh báo ({issueFindings.length})
-              </button>
-              <button
-                type="button"
                 onClick={() => setActiveTab('all')}
                 className={`px-3 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
                   activeTab === 'all'
@@ -387,6 +497,28 @@ export const RuleEngineWarnings: React.FC<RuleEngineWarningsProps> = ({
               </button>
               <button
                 type="button"
+                onClick={() => setActiveTab('failed')}
+                className={`px-3 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                  activeTab === 'failed'
+                    ? 'bg-rose-600 text-white shadow-2xs'
+                    : 'bg-white text-rose-700 hover:bg-rose-50 border border-rose-200'
+                }`}
+              >
+                Vi phạm ({failedCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('warning')}
+                className={`px-3 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                  activeTab === 'warning'
+                    ? 'bg-amber-500 text-white shadow-2xs'
+                    : 'bg-white text-amber-800 hover:bg-amber-50 border border-amber-200'
+                }`}
+              >
+                Cảnh báo ({warningCount})
+              </button>
+              <button
+                type="button"
                 onClick={() => setActiveTab('passed')}
                 className={`px-3 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
                   activeTab === 'passed'
@@ -394,7 +526,7 @@ export const RuleEngineWarnings: React.FC<RuleEngineWarningsProps> = ({
                     : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
                 }`}
               >
-                Đạt chuẩn ({passedCount})
+                Đạt ({passedCount})
               </button>
             </div>
           </div>
@@ -467,7 +599,7 @@ export const RuleEngineWarnings: React.FC<RuleEngineWarningsProps> = ({
                         </h4>
                       </div>
 
-                      {isIssue && (
+                      {isIssue && !isReadOnly && targetStep !== 3 && (
                         <button
                           type="button"
                           onClick={() => handleNavigateFix(f.ruleCode)}
@@ -481,13 +613,16 @@ export const RuleEngineWarnings: React.FC<RuleEngineWarningsProps> = ({
                           <span>Sửa tại Bước {targetStep}</span>
                         </button>
                       )}
+                      {isIssue && targetStep === 3 && (
+                        <span className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 border border-slate-200 shrink-0">
+                          Kiểm tra tại Bước 3
+                        </span>
+                      )}
                     </div>
 
-                    {/* Nội dung vi phạm */}
                     <p className="text-xs text-slate-700 leading-relaxed font-medium">{f.message}</p>
 
-                    {/* Thông tin đối chiếu chi tiết (details) */}
-                    {isIssue && detailEntries.length > 0 && (
+                    {detailEntries.length > 0 && (
                       <div className="bg-slate-50/90 border border-slate-200/80 rounded-xl p-2.5 px-3 space-y-1 text-[11px]">
                         <span className="font-bold text-slate-700 block text-[10px] uppercase tracking-wider">
                           Thông tin đối chiếu chi tiết:
@@ -498,7 +633,7 @@ export const RuleEngineWarnings: React.FC<RuleEngineWarningsProps> = ({
                               <span className="font-semibold text-slate-700">
                                 {DETAIL_KEY_LABELS[key] || key}:
                               </span>{' '}
-                              <span className="font-mono text-slate-800">{formatDetailValue(val)}</span>
+                              <span className="font-mono text-slate-800">{formatDetailValue(val, key)}</span>
                             </div>
                           ))}
                         </div>

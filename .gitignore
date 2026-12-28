@@ -20,6 +20,7 @@ build/
 # Uploads & local storage files
 storage/uploads/*
 !storage/uploads/.gitkeep
+*.traineddata
 
 # Environment files
 .env

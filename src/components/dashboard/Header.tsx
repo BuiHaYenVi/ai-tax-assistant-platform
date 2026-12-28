@@ -10,6 +10,7 @@ import {
   X
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
+import { useTaxFiling } from '../../contexts/TaxFilingContext';
 import { useNotifications } from '../../contexts/ToastContext';
 import { NotificationDropdown } from './NotificationDropdown';
 import { Sidebar } from './Sidebar';
@@ -41,6 +42,8 @@ export const Header: React.FC<HeaderProps> = ({
   onLogout
 }) => {
   const { user, logout } = useAuth();
+  const { activeProfile, selectedTaxYear } = useTaxFiling();
+  const displayTaxYear = Number(activeProfile?.taxYear || selectedTaxYear || new Date().getFullYear());
   const { unreadCount } = useNotifications();
   const [internalTab, setInternalTab] = useState<'year' | 'form' | 'guide'>('year');
   const [searchVal, setSearchVal] = useState('');
@@ -139,10 +142,10 @@ export const Header: React.FC<HeaderProps> = ({
               ? 'text-slate-900 font-semibold after:content-[""] after:absolute after:bottom-0 after:left-0 after:right-0 after:h-0.5 after:bg-[#046a4e]'
               : 'hover:text-slate-900'
           }`}
-          title="Xem Lịch sử quyết toán các năm (2022 - 2024)"
+          title={`Xem Lịch sử quyết toán kỳ ${displayTaxYear}`}
         >
           <span className="leading-tight text-[11px] text-slate-400 font-normal">Kỳ tính thuế</span>
-          <span className="leading-tight font-bold text-xs text-slate-800">2024</span>
+          <span className="leading-tight font-bold text-xs text-slate-800">{displayTaxYear}</span>
         </button>
 
         <button

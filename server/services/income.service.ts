@@ -71,6 +71,28 @@ export class IncomeService {
   /**
    * Thêm mới nguồn thu nhập và tự động đồng bộ vào hồ sơ thuế
    */
+  private validateMstFormat(mst?: string | null): boolean {
+    if (!mst) return false;
+    const cleaned = String(mst).trim();
+    return /^(?!0{10}(?:-0{3})?$)[0-9]{10}(?:-[0-9]{3})?$/.test(cleaned);
+  }
+
+  private async ensureSinglePersonalDeductionSource(
+    client: PoolClient,
+    profileId: string,
+    excludeId?: string
+  ): Promise<void> {
+    const existingSources = await incomeRepository.findAllByProfileId(client, profileId);
+    const conflict = existingSources.find(
+      (s) => s.id !== excludeId && s.category === 'salary_contract' && Boolean(s.apply_personal_deduction)
+    );
+    if (conflict) {
+      throw new ValidationError(
+        `Nguồn thu nhập "${conflict.payer_name}" đã bật áp dụng giảm trừ bản thân trong kỳ này. Theo quy định, người nộp thuế chỉ được chọn 01 nguồn duy nhất.`
+      );
+    }
+  }
+
   public async createIncomeSource(
     user: UserContext,
     dto: CreateIncomeSourceDto,
@@ -79,8 +101,11 @@ export class IncomeService {
     if (!dto.profileId) {
       throw new ValidationError('Mã hồ sơ thuế (profileId) là bắt buộc.');
     }
-    if (!dto.payerName || !dto.payerMst) {
-      throw new ValidationError('Tên đơn vị chi trả và Mã số thuế đơn vị là bắt buộc.');
+    if (!dto.payerName || dto.payerName.trim().length < 2) {
+      throw new ValidationError('Tên đơn vị chi trả thu nhập là bắt buộc (tối thiểu 2 ký tự).');
+    }
+    if (!this.validateMstFormat(dto.payerMst)) {
+      throw new ValidationError('Mã số thuế đơn vị chi trả phải gồm 10 hoặc 13 chữ số hợp lệ (ví dụ: 0312345678).');
     }
     if (dto.totalIncomeGross < 0) {
       throw new ValidationError('Tổng thu nhập chịu thuế không được là số âm.');
@@ -88,12 +113,13 @@ export class IncomeService {
     if (dto.taxWithheld < 0) {
       throw new ValidationError('Số thuế khấu trừ không được là số âm.');
     }
-    // Ràng buộc số học tài chính: Thuế khấu trừ không được lớn hơn tổng thu nhập
+    if ((dto.insuranceDeduction ?? 0) < 0) {
+      throw new ValidationError('Tiền bảo hiểm bắt buộc không được là số âm.');
+    }
     if (dto.totalIncomeGross > 0 && dto.taxWithheld > dto.totalIncomeGross) {
       throw new ValidationError('Số thuế TNCN đã khấu trừ không thể lớn hơn tổng thu nhập chịu thuế.');
     }
 
-    // Kiểm tra quyền sở hữu profile qua RLS
     const profile = await profileRepository.findById(client, dto.profileId);
     if (!profile) {
       throw new NotFoundError('Không tìm thấy hồ sơ thuế hoặc bạn không có quyền truy cập vào hồ sơ này.');
@@ -106,9 +132,17 @@ export class IncomeService {
       );
     }
 
-    const created = await incomeRepository.create(client, user.id, dto);
+    const targetCategory = dto.category || 'salary_contract';
+    if (targetCategory === 'salary_contract' && dto.applyPersonalDeduction) {
+      await this.ensureSinglePersonalDeductionSource(client, dto.profileId);
+    }
 
-    // Kích hoạt đồng bộ số liệu tự động vào tax_profiles
+    const created = await incomeRepository.create(client, user.id, {
+      ...dto,
+      payerName: dto.payerName.trim(),
+      payerMst: dto.payerMst.trim(),
+    });
+
     await profileRepository.syncFinancialTotals(client, dto.profileId);
 
     return this.mapToResponseDto(created);
@@ -153,15 +187,32 @@ export class IncomeService {
 
     const gross = dto.totalIncomeGross !== undefined ? dto.totalIncomeGross : Number(existing.total_income_gross);
     const tax = dto.taxWithheld !== undefined ? dto.taxWithheld : Number(existing.tax_withheld);
+    const insurance = dto.insuranceDeduction !== undefined ? dto.insuranceDeduction : Number(existing.insurance_deduction);
 
-    if (gross < 0 || tax < 0) {
-      throw new ValidationError('Thu nhập và thuế khấu trừ không được là số âm.');
+    if (dto.payerName !== undefined && dto.payerName.trim().length < 2) {
+      throw new ValidationError('Tên đơn vị chi trả thu nhập phải có tối thiểu 2 ký tự.');
+    }
+    if (dto.payerMst !== undefined && !this.validateMstFormat(dto.payerMst)) {
+      throw new ValidationError('Mã số thuế đơn vị chi trả phải gồm 10 hoặc 13 chữ số hợp lệ.');
+    }
+    if (gross < 0 || tax < 0 || insurance < 0) {
+      throw new ValidationError('Thu nhập, thuế khấu trừ và tiền bảo hiểm không được là số âm.');
     }
     if (gross > 0 && tax > gross) {
       throw new ValidationError('Số thuế TNCN đã khấu trừ không thể lớn hơn tổng thu nhập chịu thuế.');
     }
 
-    const updated = await incomeRepository.update(client, id, dto);
+    const effectiveCategory = dto.category ?? existing.category;
+    const effectiveApplyPersonal = dto.applyPersonalDeduction ?? Boolean(existing.apply_personal_deduction);
+    if (effectiveCategory === 'salary_contract' && effectiveApplyPersonal) {
+      await this.ensureSinglePersonalDeductionSource(client, existing.profile_id, id);
+    }
+
+    const updated = await incomeRepository.update(client, id, {
+      ...dto,
+      payerName: dto.payerName !== undefined ? dto.payerName.trim() : undefined,
+      payerMst: dto.payerMst !== undefined ? dto.payerMst.trim() : undefined,
+    });
     if (!updated) {
       throw new NotFoundError('Không tìm thấy nguồn thu nhập để cập nhật.');
     }

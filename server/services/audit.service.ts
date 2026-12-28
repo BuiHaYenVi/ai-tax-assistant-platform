@@ -58,7 +58,7 @@ export class AuditService {
         maxPensionYearly: publicSettings.maxVoluntaryPensionYearly,
         exemptionThreshold: publicSettings.exemptionThreshold,
         baseSalary: publicSettings.baseSalary,
-        regionalMinWageZone1: publicSettings.regionalMinWageZone1 ?? 4960000,
+        regionalMinWageZone1: publicSettings.regionalMinWageZone1 ?? 5310000,
         maxInsuranceBaseMultiplier: publicSettings.maxInsuranceBaseMultiplier,
         totalInsuranceRate,
         socialInsuranceRate: socialRate,
@@ -120,10 +120,10 @@ export class AuditService {
             dbInsurance = Number(profile.insurance_deduction_amount || 0);
           }
 
-          const dbDepMonths = dependents.reduce(
-            (sum, dep) => sum + Number(dep.months_applied || 0),
-            0
-          );
+          const dbDepMonths = TaxCalculatorEngine.calculateEligibleDependentSummary(
+            dependents,
+            dto.profileId
+          ).totalMonths;
 
           if (grossIncome === undefined || grossIncome === null) {
             grossIncome = dbGross;
@@ -234,11 +234,10 @@ export class AuditService {
       totalInsurance = Number(profile.insurance_deduction_amount || 0);
     }
 
-    // Tính tổng số tháng giảm trừ người phụ thuộc
-    const dependentsTotalMonths = dependents.reduce(
-      (sum, dep) => sum + Number(dep.months_applied || 0),
-      0
-    );
+    const dependentsTotalMonths = TaxCalculatorEngine.calculateEligibleDependentSummary(
+      dependents,
+      profileId
+    ).totalMonths;
 
     const charityDeduction = Number(profile.charity_deduction_amount || 0);
     const voluntaryPensionDeduction = Number(profile.voluntary_pension_deduction || 0);
@@ -246,6 +245,27 @@ export class AuditService {
     const profileTaxYear = Number(profile.tax_year);
     const baseConfig = await this.loadActiveTaxConfig(client);
     const config = TaxCalculatorEngine.resolveConfigForTaxYear(baseConfig, profileTaxYear);
+
+    const insuredSources = incomeSources.filter((s) => Number(s.insurance_deduction || 0) > 0);
+    const monthsSourceList = insuredSources.length > 0 ? insuredSources : incomeSources;
+    const monthsWorkedForInsurance =
+      monthsSourceList.length > 0
+        ? Math.min(
+            12,
+            Math.max(
+              1,
+              monthsSourceList.reduce(
+                (sum, s) =>
+                  sum +
+                  Math.min(
+                    12,
+                    Math.max(1, Number(s.working_months_count || s.personal_deduction_months || 12))
+                  ),
+                0
+              )
+            )
+          )
+        : 12;
 
     const calculation = TaxCalculatorEngine.calculate({
       grossIncome: totalGrossIncome,
@@ -255,6 +275,7 @@ export class AuditService {
       charityDeduction,
       voluntaryPensionDeduction,
       taxDeducted: totalTaxDeducted,
+      monthsWorked: monthsWorkedForInsurance,
       config,
     });
 
@@ -277,6 +298,12 @@ export class AuditService {
         id: s.id,
         payerName: s.payer_name || '',
         payerMst: s.payer_mst || '',
+        incomeType: s.category || 'salary_contract',
+        category: s.category || 'salary_contract',
+        monthsWorked: Math.min(
+          12,
+          Math.max(1, Number(s.working_months_count || s.personal_deduction_months || 12))
+        ),
         totalIncomeGross: Number(s.total_income_gross || 0),
         totalTaxableIncome: Number(s.total_taxable_income || 0),
         taxWithheld: Number(s.tax_withheld || 0),
@@ -287,19 +314,23 @@ export class AuditService {
         isECertificateVerified: Boolean(s.is_e_certificate_verified),
       })),
       documents,
-      dependents: dependents.map((d) => ({
-        id: d.id,
-        fullName: d.full_name,
-        relationType: d.relation_type,
-        cccd: d.cccd,
-        mst: d.mst || null,
-        hasMst: Boolean(d.has_mst),
-        monthsApplied: Number(d.months_applied || 0),
-        monthlyDeduction: Number(d.monthly_deduction || config.dependentMonthly || 6200000),
-        totalDeduction: Number(d.total_deduction || 0),
-        isValidCqt: Boolean(d.is_valid_cqt),
-        proofDocumentId: d.proof_document_id || null,
-      })),
+      dependents: dependents.map((d) => {
+        const clampedMonths = Math.min(12, Math.max(0, Number(d.months_applied || 0)));
+        const resolvedRate = Number(config.dependentMonthly || 6200000);
+        return {
+          id: d.id,
+          fullName: d.full_name,
+          relationType: d.relation_type,
+          cccd: d.cccd,
+          mst: d.mst || null,
+          hasMst: Boolean(d.has_mst),
+          monthsApplied: clampedMonths,
+          monthlyDeduction: resolvedRate,
+          totalDeduction: clampedMonths * resolvedRate,
+          isValidCqt: Boolean(d.is_valid_cqt),
+          proofDocumentId: d.proof_document_id || null,
+        };
+      }),
       calculation,
       systemConfig: {
         personalMonthly: config.personalMonthly ?? 15500000,
@@ -309,13 +340,21 @@ export class AuditService {
         withholdingThreshold: config.withholdingThreshold ?? 5000000,
         withholdingFlatRate: config.withholdingFlatRate ?? 10.0,
         baseSalary: config.baseSalary ?? 2530000,
-        regionalMinWageZone1: config.regionalMinWageZone1 ?? 4960000,
+        regionalMinWageZone1: config.regionalMinWageZone1 ?? 5310000,
         maxInsuranceBaseMultiplier: config.maxInsuranceBaseMultiplier ?? 20,
         socialInsuranceRate: config.socialInsuranceRate ?? 8.0,
         healthInsuranceRate: config.healthInsuranceRate ?? 1.5,
         unemploymentInsuranceRate: config.unemploymentInsuranceRate ?? 1.0,
         taxBrackets: config.taxBrackets,
       },
+      activeRuleCodes: await (async () => {
+        try {
+          const ruleRes = await client.query<{ code: string }>('SELECT code FROM tax_rules WHERE is_active = true');
+          return ruleRes.rows.map((r) => r.code);
+        } catch {
+          return undefined;
+        }
+      })(),
     };
 
     // 6. Thực thi Bộ máy Thẩm tra 15 Quy tắc (Rule Engine R01 - R15)
@@ -383,7 +422,7 @@ export class AuditService {
         taxBalance: calculation.taxBalance,
         findings: (flaggedFindings.length > 0 ? flaggedFindings : findings).map((f) => ({
           rule: f.ruleCode,
-          ruleName: f.ruleTitle,
+          ruleName: f.ruleName,
           message: f.message,
           severity: f.severity,
           status: f.status,

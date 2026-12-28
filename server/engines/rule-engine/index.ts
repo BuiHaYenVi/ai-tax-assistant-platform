@@ -62,8 +62,21 @@ export class RuleEngine {
 
   public async executeAll(context: AuditContext): Promise<RuleExecutionResult[]> {
     const results: RuleExecutionResult[] = [];
+    const hasActiveFilter = Array.isArray(context.activeRuleCodes) && context.activeRuleCodes.length > 0;
+    const activeSet = hasActiveFilter ? new Set(context.activeRuleCodes) : null;
 
     for (const rule of this.rules) {
+      if (activeSet && !activeSet.has(rule.code)) {
+        results.push({
+          ruleCode: rule.code,
+          ruleName: rule.name,
+          severity: AuditSeverity.INFO,
+          status: AuditStatus.PASSED,
+          message: `Quy tắc ${rule.code} hiện đang tạm tắt trong cấu hình quản trị.`,
+          details: { ruleActive: false },
+        });
+        continue;
+      }
       try {
         const res = await rule.execute(context);
         results.push(res);

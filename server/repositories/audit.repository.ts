@@ -72,6 +72,7 @@ export class AuditRepository {
         category,
         payer_name,
         payer_mst,
+        working_months_count,
         total_income_gross,
         total_taxable_income,
         tax_withheld,

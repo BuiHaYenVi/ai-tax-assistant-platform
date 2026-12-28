@@ -2,11 +2,13 @@ import React, { useState } from 'react';
 import { Info, Plus, ChevronDown, ExternalLink } from 'lucide-react';
 
 interface QuickAddDependentBarProps {
+  disabled?: boolean;
   onQuickAdd: (fullName: string, relation: string) => void;
   onOpenModalWithPrefill?: (name: string, relation: string) => void;
 }
 
 export const QuickAddDependentBar: React.FC<QuickAddDependentBarProps> = ({
+  disabled = false,
   onQuickAdd,
   onOpenModalWithPrefill
 }) => {
@@ -15,12 +17,13 @@ export const QuickAddDependentBar: React.FC<QuickAddDependentBarProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    if (disabled || !name.trim()) return;
     onQuickAdd(name.trim(), relation);
     setName('');
   };
 
   const handleOpenDetailedModal = () => {
+    if (disabled) return;
     if (onOpenModalWithPrefill) {
       onOpenModalWithPrefill(name.trim(), relation);
     }
@@ -36,8 +39,9 @@ export const QuickAddDependentBar: React.FC<QuickAddDependentBarProps> = ({
         </div>
         <button
           type="button"
+          disabled={disabled}
           onClick={handleOpenDetailedModal}
-          className="text-[11px] text-[#046a4e] hover:text-[#03543e] font-semibold hover:underline flex items-center gap-1 cursor-pointer"
+          className="text-[11px] text-[#046a4e] hover:text-[#03543e] font-semibold hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <span>Nhập form chi tiết (CCCD, Ngày sinh)</span>
           <ExternalLink className="w-3 h-3" />
@@ -73,7 +77,8 @@ export const QuickAddDependentBar: React.FC<QuickAddDependentBarProps> = ({
 
         <button
           type="submit"
-          className="w-full sm:w-auto bg-[#046a4e] hover:bg-[#03543e] text-white active:scale-[0.99] font-bold text-xs px-4 py-2 rounded-xl transition-all flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shadow-2xs"
+          disabled={disabled || !name.trim()}
+          className="w-full sm:w-auto bg-[#046a4e] hover:bg-[#03543e] text-white active:scale-[0.99] font-bold text-xs px-4 py-2 rounded-xl transition-all flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <Plus className="w-3.5 h-3.5" />
           <span>Lưu nhanh</span>

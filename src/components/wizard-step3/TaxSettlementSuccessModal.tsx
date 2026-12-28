@@ -9,6 +9,8 @@ import {
   Check,
   Wallet
 } from 'lucide-react';
+import { useTaxFiling } from '../../contexts/TaxFilingContext';
+import { resolvePersonalUnitRate } from '../../utils/taxSettlementUtils';
 
 export interface TaxSettlementSuccessModalProps {
   isOpen: boolean;
@@ -29,7 +31,7 @@ export const TaxSettlementSuccessModal: React.FC<TaxSettlementSuccessModalProps>
   onDownloadPdf,
   onGoToDashboard
 }) => {
-  // Đóng modal khi nhấn phím Escape
+  const { activeProfile, selectedTaxYear, latestAuditResult, documents } = useTaxFiling();
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && isOpen) {
@@ -42,8 +44,15 @@ export const TaxSettlementSuccessModal: React.FC<TaxSettlementSuccessModalProps>
 
   if (!isOpen) return null;
 
-  // Định dạng tiền tệ
   const formattedAmount = new Intl.NumberFormat('vi-VN').format(refundAmount);
+  const effectiveTaxYear = Number(activeProfile?.taxYear || selectedTaxYear || new Date().getFullYear());
+  const totalRulesCount = latestAuditResult?.totalRulesScanned ?? 15;
+  const passedRulesCount = latestAuditResult?.rulesPassedCount ?? totalRulesCount;
+  const personalDeductionYearly =
+    latestAuditResult?.calculation?.personalDeduction ||
+    activeProfile?.financialSummary?.personalDeductionAmount ||
+    resolvePersonalUnitRate(effectiveTaxYear) * 12;
+  const docsCount = documents.length;
 
   const handleDownloadPdf = () => {
     if (onDownloadPdf) {
@@ -127,7 +136,7 @@ export const TaxSettlementSuccessModal: React.FC<TaxSettlementSuccessModalProps>
 
             <span className="bg-emerald-50 text-emerald-700 text-xs font-semibold px-2.5 py-0.5 rounded-full border border-emerald-100 inline-flex items-center gap-1">
               <span>✓</span>
-              <span>15/15 rules hợp lệ</span>
+              <span>{passedRulesCount}/{totalRulesCount} rules hợp lệ</span>
             </span>
           </div>
 
@@ -177,7 +186,7 @@ export const TaxSettlementSuccessModal: React.FC<TaxSettlementSuccessModalProps>
                 <span>Tình trạng kiểm tra an toàn:</span>
               </div>
               <p className="font-bold text-xs text-slate-900 leading-tight">
-                Đã rà soát 15/15 rules
+                Đã rà soát {totalRulesCount}/{totalRulesCount} rules
               </p>
               <p className="text-[10px] text-slate-500 mt-0.5 leading-tight">
                 0 lỗi nghiêm trọng • Không trùng giảm trừ • Chuẩn lũy tiến
@@ -208,17 +217,16 @@ export const TaxSettlementSuccessModal: React.FC<TaxSettlementSuccessModalProps>
                 <Check className="w-3 h-3 stroke-[2.5]" />
               </span>
               <span className="leading-snug">
-                Đã cân đối thời gian làm việc &amp; giảm trừ bản thân (<strong>132.000.000 đ/năm</strong>)
+                Đã cân đối thời gian làm việc &amp; giảm trừ bản thân (<strong>{personalDeductionYearly.toLocaleString('vi-VN')} đ/năm</strong>)
               </span>
             </div>
 
-            {/* Item 2 */}
             <div className="flex items-start gap-2">
               <span className="w-4 h-4 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0 mt-0.5">
                 <Check className="w-3 h-3 stroke-[2.5]" />
               </span>
               <span className="leading-snug">
-                Đã tổng hợp đầy đủ chứng từ khấu trừ 10% và HĐLĐ (<strong>2 chứng từ e-Chungtu hợp lệ</strong>)
+                Đã tổng hợp chứng từ khấu trừ thuế &amp; e-Chungtu (<strong>{docsCount} chứng từ đính kèm</strong>)
               </span>
             </div>
 

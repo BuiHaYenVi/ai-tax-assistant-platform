@@ -13,6 +13,14 @@ import {
   DynamicTaxBracket
 } from '../types/setting.types';
 import { DEFAULT_DYNAMIC_TAX_BRACKETS } from '../engines/tax-calculator.engine';
+
+const DEFAULT_2026_TAX_BRACKETS: DynamicTaxBracket[] = [
+  { bracket: 1, min: 0, max: 10000000, rate: 5 },
+  { bracket: 2, min: 10000000, max: 30000000, rate: 10 },
+  { bracket: 3, min: 30000000, max: 60000000, rate: 20 },
+  { bracket: 4, min: 60000000, max: 100000000, rate: 30 },
+  { bracket: 5, min: 100000000, max: null, rate: 35 },
+];
 import type { UserContext } from '../types/auth.types';
 import { 
   ForbiddenError, 
@@ -49,7 +57,8 @@ export class SettingService {
       }
     }
 
-    let dynamicTaxBrackets: DynamicTaxBracket[] = DEFAULT_DYNAMIC_TAX_BRACKETS;
+    let dynamicTaxBrackets: DynamicTaxBracket[] =
+      DEFAULT_2026_TAX_BRACKETS.length > 0 ? DEFAULT_2026_TAX_BRACKETS : DEFAULT_DYNAMIC_TAX_BRACKETS;
     if (bracketsSetting && bracketsSetting.json_value) {
       try {
         const rawJson = bracketsSetting.json_value;
@@ -147,7 +156,7 @@ export class SettingService {
       dependentDeductionMonthly: settingsMap.get('dependent_deduction_monthly') ?? 6200000,
       dependentDeductionYearly: settingsMap.get('dependent_deduction_yearly') ?? 74400000,
       baseSalary: settingsMap.get('base_salary') ?? 2530000,
-      regionalMinWageZone1: settingsMap.get('regional_min_wage_zone1') ?? 4960000,
+      regionalMinWageZone1: settingsMap.get('regional_min_wage_zone1') ?? 5310000,
       maxInsuranceBaseMultiplier: settingsMap.get('max_insurance_base_multiplier') ?? 20,
       insuranceRates: {
         social: settingsMap.get('social_insurance_rate') ?? 8.0,
@@ -155,7 +164,7 @@ export class SettingService {
         unemployment: settingsMap.get('unemployment_insurance_rate') ?? 1.0,
       },
       withholdingFlatRate: settingsMap.get('withholding_flat_rate') ?? 10.0,
-      withholdingThreshold: settingsMap.get('withholding_threshold') ?? 2000000,
+      withholdingThreshold: settingsMap.get('withholding_threshold') ?? 5000000,
       exemptionThreshold: Math.round(
         settingsMap.get('exemption_threshold') ??
           settingsMap.get('tax_exemption_threshold') ??
@@ -211,14 +220,14 @@ export class SettingService {
         dependentDeductionMonthly: 6200000,
         dependentDeductionYearly: 74400000,
         baseSalary: 2530000,
-        regionalMinWageZone1: 4960000,
+        regionalMinWageZone1: 5310000,
         maxInsuranceBaseMultiplier: 20,
         insuranceRates: { social: 8.0, health: 1.5, unemployment: 1.0 },
         withholdingFlatRate: 10.0,
         withholdingThreshold: 5000000,
         exemptionThreshold: 50000,
         maxVoluntaryPensionYearly: 12000000,
-        taxBrackets: DEFAULT_DYNAMIC_TAX_BRACKETS.map((item) => ({
+        taxBrackets: DEFAULT_2026_TAX_BRACKETS.map((item) => ({
           bracketLevel: item.bracket,
           monthlyMin: item.min,
           monthlyMax: item.max,
@@ -229,7 +238,7 @@ export class SettingService {
           quickCalcFormula: `TNTT x ${item.rate}%`,
           isActive: true,
         })),
-        progressiveTaxBrackets: DEFAULT_DYNAMIC_TAX_BRACKETS,
+        progressiveTaxBrackets: DEFAULT_2026_TAX_BRACKETS,
       };
     } finally {
       if (client) client.release();

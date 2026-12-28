@@ -58,13 +58,26 @@ async function runTestSuite() {
   let createdIncomeId = '';
   let createdDependentId = '';
 
+  const anotherEmail = `another.${Date.now()}@example.com`;
+  const shortPassEmail = `shortpass.${Date.now()}@example.com`;
+
   try {
-    // --------------------------------------------------------------------------
-    // NHÓM 1: ĐĂNG KÝ TÀI KHOẢN & XÁC THỰC RÀNG BUỘC (POST /api/auth/register)
-    // --------------------------------------------------------------------------
     console.log('🔹 Nhóm 1: Đăng ký Tài khoản Người nộp thuế & Ràng buộc chống trùng lặp');
 
-    // 1.1. Đăng ký tài khoản hợp lệ
+    const sendOtpRes = await fetch(`${BASE_URL}/auth/send-register-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: testEmail }),
+    });
+    assert(sendOtpRes.status === 200, '1.1a Gửi OTP đăng ký thành công (HTTP 200)');
+
+    const otpRowRes = await pool.query(
+      `SELECT otp_code FROM email_verifications WHERE LOWER(email) = LOWER($1) AND purpose = 'register' ORDER BY created_at DESC LIMIT 1`,
+      [testEmail]
+    );
+    const otpCode = otpRowRes.rows[0]?.otp_code || '';
+    assert(otpCode.length === 6, '1.1b Sinh mã OTP 6 chữ số hợp lệ trong DB');
+
     const registerRes = await fetch(`${BASE_URL}/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -74,6 +87,7 @@ async function runTestSuite() {
         password: initialPassword,
         phone: '0988776655',
         cccd: testCccd,
+        otpCode,
       }),
     });
     const registerData: any = await registerRes.json();
@@ -85,39 +99,43 @@ async function runTestSuite() {
     tokenA = registerData.data.accessToken;
     userAId = registerData.data.user.id;
 
-    // 1.2. Chống trùng lặp email (HTTP 409 Conflict)
-    const dupEmailRes = await fetch(`${BASE_URL}/auth/register`, {
+    const dupEmailRes = await fetch(`${BASE_URL}/auth/send-register-otp`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        fullName: 'Trần Văn Trùng Email',
-        email: testEmail,
-        password: 'Password@999',
-        phone: '0911223344',
-      }),
+      body: JSON.stringify({ email: testEmail }),
     });
     assert(dupEmailRes.status === 409, '1.2 Chặn đăng ký trùng lặp email (HTTP 409 Conflict)');
 
-    // 1.3. Chống trùng lặp CCCD (HTTP 409 Conflict)
+    await fetch(`${BASE_URL}/auth/send-register-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: anotherEmail }),
+    });
+    const anotherOtpRes = await pool.query(
+      `SELECT otp_code FROM email_verifications WHERE LOWER(email) = LOWER($1) AND purpose = 'register' ORDER BY created_at DESC LIMIT 1`,
+      [anotherEmail]
+    );
+    const anotherOtp = anotherOtpRes.rows[0]?.otp_code || '';
+
     const dupCccdRes = await fetch(`${BASE_URL}/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         fullName: 'Người Khác Trùng CCCD',
-        email: `another.${Date.now()}@example.com`,
+        email: anotherEmail,
         password: 'Password@999',
         cccd: testCccd,
+        otpCode: anotherOtp,
       }),
     });
     assert(dupCccdRes.status === 409, '1.3 Chặn đăng ký trùng lặp số CCCD (HTTP 409 Conflict)');
 
-    // 1.4. Mật khẩu ngắn dưới 6 ký tự bị từ chối
     const shortPassRes = await fetch(`${BASE_URL}/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         fullName: 'User Pass Ngắn',
-        email: `shortpass.${Date.now()}@example.com`,
+        email: shortPassEmail,
         password: '123',
       }),
     });
@@ -571,7 +589,13 @@ async function runTestSuite() {
     console.log(`🎉 HOÀN TẤT KIỂM THỬ GIAI ĐOẠN 4.1: ${passedTests}/${totalTests} TESTS PASS (100%)!`);
     console.log('============================================================\n');
   } finally {
-    // Dọn dẹp tài khoản test đã tạo
+    try {
+      await pool.query('DELETE FROM email_verifications WHERE LOWER(email) IN (LOWER($1), LOWER($2), LOWER($3))', [
+        testEmail,
+        anotherEmail,
+        shortPassEmail,
+      ]);
+    } catch {}
     if (userAId) {
       try {
         await pool.query('DELETE FROM users WHERE id = $1', [userAId]);

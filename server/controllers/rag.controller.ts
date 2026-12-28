@@ -4,7 +4,7 @@
 // ==============================================================================
 
 import { Request, Response, NextFunction } from 'express';
-import { ragService } from '../services/rag.service';
+import { ragService, RagDocumentConflictError } from '../services/rag.service';
 import type { ApiResponse } from '../types/api.types';
 import { ValidationError, UnauthorizedError } from '../errors/app-error';
 
@@ -49,6 +49,19 @@ function parseOptionalYear(val: unknown): number | null {
   }
   const num = Number(str);
   return Number.isInteger(num) && num >= 1900 && num <= 2100 ? num : null;
+}
+
+function parseOptionalPageNumber(val: unknown): number | undefined {
+  if (val === undefined || val === null) return undefined;
+  if (typeof val === 'number') {
+    return Number.isInteger(val) && val >= 1 && val <= 100000 ? val : undefined;
+  }
+  const str = String(val).trim();
+  if (!str || str === 'null' || str === 'undefined' || str === 'NaN') {
+    return undefined;
+  }
+  const num = Number(str);
+  return Number.isInteger(num) && num >= 1 && num <= 100000 ? num : undefined;
 }
 
 function parseBooleanFlag(val: unknown, defaultValue: boolean = true): boolean {
@@ -115,6 +128,8 @@ export class RagController {
         mimeType: req.file.mimetype,
         fileName: Buffer.from(req.file.originalname, 'latin1').toString('utf8'),
         userContext: req.user,
+        ocrStartPage: parseOptionalPageNumber(req.body?.ocrStartPage),
+        ocrEndPage: parseOptionalPageNumber(req.body?.ocrEndPage),
       });
 
       const response: ApiResponse = {
@@ -156,6 +171,13 @@ export class RagController {
         deactivateDocumentIds: parseStringArrayField(req.body?.deactivateDocumentIds).filter((id) =>
           UUID_REGEX.test(id)
         ),
+        conflictMode:
+          typeof req.body?.conflictMode === 'string' &&
+          req.body.conflictMode.trim().toLowerCase() === 'overwrite'
+            ? ('overwrite' as const)
+            : ('reject' as const),
+        ocrStartPage: parseOptionalPageNumber(req.body?.ocrStartPage),
+        ocrEndPage: parseOptionalPageNumber(req.body?.ocrEndPage),
       };
 
       const result = await ragService.ingestDocument(options);
@@ -177,6 +199,17 @@ export class RagController {
 
       res.status(201).json(response);
     } catch (error) {
+      if (error instanceof RagDocumentConflictError) {
+        res.status(409).json({
+          success: false,
+          statusCode: 409,
+          message: error.message,
+          errorCode: error.errorCode,
+          data: error.conflictPayload,
+          timestamp: new Date().toISOString(),
+        });
+        return;
+      }
       console.error('[RagController.upload Error]:', error);
       next(error);
     }
@@ -258,6 +291,38 @@ export class RagController {
    * Endpoint: POST /api/admin/rag/query
    * Thử nghiệm truy vấn vector ngữ nghĩa (Semantic Search Playground)
    */
+  public async repair(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      if (!req.user) {
+        throw new UnauthorizedError('Phiên xác thực không tồn tại.');
+      }
+      if (!req.dbClient) {
+        throw new Error('Database Session Client không được khởi tạo.');
+      }
+
+      const id = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+      if (!id || !UUID_REGEX.test(id)) {
+        throw new ValidationError('Mã tài liệu (id) không hợp lệ.');
+      }
+
+      const result = await ragService.repairDegradedDocumentEmbeddings(id, req.dbClient);
+      const response: ApiResponse = {
+        success: true,
+        statusCode: 200,
+        message:
+          result.remainingDegraded === 0
+            ? `Đã phục hồi thành công ${result.repairedCount} phân đoạn cho "${result.code}" (trạng thái Ready).`
+            : `Đã phục hồi ${result.repairedCount}/${result.brokenDetected} phân đoạn cho "${result.code}", còn ${result.remainingDegraded} phân đoạn chưa nhúng được.`,
+        data: result,
+        timestamp: new Date().toISOString(),
+      };
+
+      res.status(200).json(response);
+    } catch (error) {
+      next(error);
+    }
+  }
+
   public async query(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       if (!req.user) {

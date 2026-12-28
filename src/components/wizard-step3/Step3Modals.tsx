@@ -149,7 +149,20 @@ export const EtaxSubmissionModal: React.FC<{
   const [submitting, setSubmitting] = useState(false);
   const [ackCode, setAckCode] = useState('');
 
+  const failedRuleCodes = (latestAuditResult?.findings || [])
+    .filter((f) => String(f.status || '').toUpperCase() === 'FAILED')
+    .map((f) => f.ruleCode);
+  const isProfileLocked = ['submitted', 'accepted', 'refund_processed'].includes(activeProfile?.filingStatus || '');
+
   const handleConfirmSubmit = async () => {
+    if (isProfileLocked) {
+      toast.info('Hồ sơ đã được nộp chính thức', 'Không thể nộp lại hồ sơ đã khóa.');
+      return;
+    }
+    if (failedRuleCodes.length > 0) {
+      toast.error('Không thể nộp tờ khai', `Hồ sơ còn lỗi vi phạm (${failedRuleCodes.join(', ')}).`);
+      return;
+    }
     setSubmitting(true);
     const generatedAckCode = `GD-${activeProfile?.taxYear || new Date().getFullYear()}-BT-${Math.floor(100000 + Math.random() * 900000)}`;
     setAckCode(generatedAckCode);
@@ -189,6 +202,8 @@ export const EtaxSubmissionModal: React.FC<{
                 <>Đủ điều kiện nhận hoàn thuế <strong>+{formatMoney(refundAmount)}</strong> từ Kho Bạc Nhà Nước.</>
               ) : payableAmount > 0 ? (
                 <>Số thuế TNCN cần nộp thêm vào NSNN là <strong>{formatMoney(payableAmount)}</strong>.</>
+              ) : obligation.isExemptUnder50k ? (
+                <>Thuế phát sinh <strong>{formatMoney(obligation.exemptTaxAmount)}</strong> thuộc diện miễn nộp thêm (0 VNĐ).</>
               ) : (
                 <>Nghĩa vụ thuế đã được cân bằng chính xác.</>
               )}

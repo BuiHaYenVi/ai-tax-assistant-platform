@@ -444,6 +444,7 @@ export interface DocumentListQueryDto {
   docType?: DocumentType;
   status?: VerificationStatus;
   taxYear?: number;
+  profileId?: string;
 }
 
 export interface TaxDocumentDto {
@@ -543,6 +544,7 @@ export type AuditFindingDto = RuleExecutionResult;
 
 export interface AuditCalculationDto {
   profileId?: string;
+  taxYear?: number;
   grossIncome?: number;
   dependentsCount?: number;
   dependentMonthsTotal?: number;
@@ -702,6 +704,7 @@ export interface PublicSettingsDto {
   dependentDeductionMonthly: number;
   dependentDeductionYearly: number;
   baseSalary: number;
+  regionalMinWageZone1?: number;
   maxInsuranceBaseMultiplier: number;
   insuranceRates: {
     social: number;

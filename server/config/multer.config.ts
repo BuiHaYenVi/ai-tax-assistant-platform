@@ -10,13 +10,16 @@ import crypto from 'crypto';
 import { Request, Response, NextFunction } from 'express';
 import { AppError, ValidationError } from '../errors/app-error';
 
-// Danh sách MIME types được phép upload
 const ALLOWED_MIME_TYPES = new Set([
   'application/pdf',
   'image/png',
   'image/jpeg',
   'image/jpg',
+  'text/xml',
+  'application/xml',
 ]);
+
+const ALLOWED_EXTENSIONS = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.xml']);
 
 // Giới hạn kích thước tệp: 10MB
 export const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10MB
@@ -62,16 +65,18 @@ const fileFilter = (
   file: Express.Multer.File,
   cb: FileFilterCallback
 ) => {
-  if (ALLOWED_MIME_TYPES.has(file.mimetype.toLowerCase())) {
+  const mime = (file.mimetype || '').toLowerCase();
+  const ext = path.extname(file.originalname || '').toLowerCase();
+  if (ALLOWED_MIME_TYPES.has(mime) || ALLOWED_EXTENSIONS.has(ext)) {
     cb(null, true);
   } else {
     cb(
       new ValidationError(
-        'Định dạng tệp không được hỗ trợ. Hệ thống chỉ chấp nhận tài liệu PDF, ảnh PNG hoặc JPG.',
+        'Định dạng tệp không được hỗ trợ. Hệ thống chỉ chấp nhận tài liệu PDF, ảnh PNG/JPG hoặc XML e-Chungtu.',
         [
           {
             field: 'file',
-            message: `Tệp tải lên có định dạng '${file.mimetype}'. Chỉ chấp nhận: application/pdf, image/png, image/jpeg.`,
+            message: `Tệp tải lên có định dạng '${file.mimetype}'. Chỉ chấp nhận: PDF, PNG, JPG, XML.`,
             code: 'INVALID_FILE_TYPE',
           },
         ]

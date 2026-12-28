@@ -2,7 +2,11 @@ import React, { useState, useEffect } from 'react';
 import { ShieldCheck, ChevronDown, ChevronUp, Layers } from 'lucide-react';
 import { useTaxFiling } from '../../contexts/TaxFilingContext';
 import { adminApi } from '../../services/admin.api';
-import { resolveProfileObligation } from '../../utils/taxSettlementUtils';
+import {
+  resolveProfileObligation,
+  resolvePersonalUnitRate,
+  calculateEligibleDependentDeduction,
+} from '../../utils/taxSettlementUtils';
 
 const formatVndMoney = (val?: number | null): string => {
   if (val === undefined || val === null || isNaN(val)) return '0 đ';
@@ -10,16 +14,25 @@ const formatVndMoney = (val?: number | null): string => {
 };
 
 export const TaxSummarySidebar: React.FC = () => {
-  const { activeProfile, dependents, latestAuditResult } = useTaxFiling();
+  const { activeProfile, selectedTaxYear, dependents, latestAuditResult } = useTaxFiling();
   const [showBracketsDetail, setShowBracketsDetail] = useState(false);
-  const [personalYearlyRate, setPersonalYearlyRate] = useState<number>(132000000);
+  const [publicRates, setPublicRates] = useState<{
+    personalMonthly: number;
+    dependentMonthly: number;
+  }>({
+    personalMonthly: 15500000,
+    dependentMonthly: 6200000,
+  });
 
   useEffect(() => {
     let isMounted = true;
     adminApi.getPublicSettings()
       .then((res) => {
-        if (isMounted && res.success && res.data?.personalDeductionYearly) {
-          setPersonalYearlyRate(Number(res.data.personalDeductionYearly));
+        if (isMounted && res.success && res.data) {
+          setPublicRates({
+            personalMonthly: Number(res.data.personalDeductionMonthly) || 15500000,
+            dependentMonthly: Number(res.data.dependentDeductionMonthly) || 6200000,
+          });
         }
       })
       .catch((err) => {
@@ -31,11 +44,18 @@ export const TaxSummarySidebar: React.FC = () => {
 
   const calc = latestAuditResult?.calculation;
   const summary = activeProfile?.financialSummary;
+  const taxYear = Number(activeProfile?.taxYear || selectedTaxYear || new Date().getFullYear());
+  const personalYearlyRate = resolvePersonalUnitRate(taxYear, publicRates.personalMonthly) * 12;
+  const depSummary = calculateEligibleDependentDeduction(
+    dependents,
+    taxYear,
+    publicRates.dependentMonthly,
+    activeProfile?.id
+  );
 
-  // Dữ liệu từ Audit Service thật (ưu tiên calc nếu đã chạy audit)
   const totalIncome = calc?.grossIncome ?? summary?.totalTaxableIncome ?? 0;
   const personalDeduction = calc?.personalDeduction ?? summary?.personalDeductionAmount ?? personalYearlyRate;
-  const dependentDeduction = calc?.dependentDeduction ?? summary?.dependentDeductionAmount ?? 0;
+  const dependentDeduction = calc?.dependentDeduction ?? summary?.dependentDeductionAmount ?? depSummary.totalDeduction;
   const insuranceDeduction = calc?.insuranceDeduction ?? summary?.insuranceDeductionAmount ?? 0;
   const charityDeduction = calc?.charityDeduction ?? 0;
   const totalDeductions = calc?.totalDeductions ?? (personalDeduction + dependentDeduction + insuranceDeduction + charityDeduction);
@@ -88,7 +108,7 @@ export const TaxSummarySidebar: React.FC = () => {
 
           {/* Dòng 3: Giảm trừ NPT */}
           <div className="flex items-center justify-between text-slate-600">
-            <span>Giảm trừ người phụ thuộc ({dependents.length} NPT):</span>
+            <span>Giảm trừ người phụ thuộc ({depSummary.eligibleDependents.length} NPT):</span>
             <span className="font-bold text-slate-900 font-mono">
               - {formatVndMoney(dependentDeduction)}
             </span>
@@ -123,7 +143,7 @@ export const TaxSummarySidebar: React.FC = () => {
           {/* Dòng 6: Thuế TNCN phát sinh theo 7 bậc */}
           <div className="flex items-center justify-between text-slate-600">
             <span className="flex items-center gap-1">
-              <span>Thuế TNCN theo 7 bậc:</span>
+              <span>Thuế TNCN theo {bracketDetails.length || (taxYear <= 2025 ? 7 : 5)} bậc:</span>
               {activeBrackets.length > 0 && (
                 <button
                   type="button"
@@ -192,7 +212,9 @@ export const TaxSummarySidebar: React.FC = () => {
                   : isDue
                   ? 'Nộp vào Ngân sách Nhà Nước'
                   : isExempt
-                  ? 'Được miễn theo Nghị định 126/2020'
+                  ? taxYear <= 2025
+                    ? 'Được miễn theo NĐ 126/2020/NĐ-CP'
+                    : 'Được miễn theo Luật Quản lý thuế'
                   : 'Không phát sinh chênh lệch'}
               </span>
             </div>
@@ -206,25 +228,34 @@ export const TaxSummarySidebar: React.FC = () => {
           </div>
         </div>
 
-        {/* Progressive Tax Bracket Progress */}
         <div className="bg-slate-50/80 border border-slate-100 rounded-xl p-3 space-y-2">
           <div className="flex items-center justify-between text-xs font-semibold">
             <span className="text-slate-600 text-[11px]">Bậc thuế cao nhất:</span>
             <span className="bg-emerald-100 text-emerald-800 text-[10px] font-bold px-2 py-0.5 rounded">
-              {calc?.appliedBracket ? `Bậc ${calc.appliedBracket}` : taxableIncome > 0 ? 'Lũy tiến 7 bậc' : '0% (Chưa phát sinh)'}
+              {calc?.appliedBracket
+                ? `Bậc ${calc.appliedBracket}`
+                : taxableIncome > 0
+                ? `Lũy tiến ${bracketDetails.length || (taxYear <= 2025 ? 7 : 5)} bậc`
+                : '0% (Chưa phát sinh)'}
             </span>
           </div>
 
-          {/* Progress Bar */}
           <div className="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden">
             <div 
               className="h-full bg-[#046a4e] rounded-full transition-all duration-300"
-              style={{ width: `${Math.min(100, Math.max(10, ((calc?.appliedBracket || 1) / 7) * 100))}%` }}
+              style={{
+                width: `${Math.min(
+                  100,
+                  Math.max(10, ((calc?.appliedBracket || 1) / (bracketDetails.length || (taxYear <= 2025 ? 7 : 5))) * 100)
+                )}%`
+              }}
             ></div>
           </div>
 
           <p className="text-[10px] text-slate-400 leading-tight">
-            Áp dụng theo Luật Thuế TNCN số 04/2007/QH12 &amp; Thông tư 111/2013/TT-BTC
+            {taxYear <= 2025
+              ? 'Áp dụng Luật Thuế TNCN 04/2007/QH12, TT 111/2013/TT-BTC & NQ 954/2020/UBTVQH14'
+              : 'Áp dụng Luật Thuế TNCN 109/2025/QH15, NQ 110/2025/UBTVQH15 & NĐ 253/2026/NĐ-CP'}
           </p>
         </div>
       </div>

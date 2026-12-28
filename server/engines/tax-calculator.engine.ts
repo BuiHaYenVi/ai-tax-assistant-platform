@@ -237,10 +237,93 @@ export class TaxCalculatorEngine {
         dependentMonthly: 4400000,
         withholdingThreshold: 2000000,
         baseSalary: 2340000,
+        regionalMinWageZone1: 4960000,
         taxBrackets: DEFAULT_DYNAMIC_TAX_BRACKETS,
       };
     }
-    return resolved;
+    return {
+      ...resolved,
+      personalMonthly:
+        taxYear !== undefined && taxYear !== null && taxYear >= 2026
+          ? resolved.personalMonthly ?? 15500000
+          : resolved.personalMonthly,
+      dependentMonthly:
+        taxYear !== undefined && taxYear !== null && taxYear >= 2026
+          ? resolved.dependentMonthly ?? 6200000
+          : resolved.dependentMonthly,
+      baseSalary:
+        taxYear !== undefined && taxYear !== null && taxYear >= 2026
+          ? resolved.baseSalary ?? 2530000
+          : resolved.baseSalary,
+      regionalMinWageZone1:
+        taxYear !== undefined && taxYear !== null && taxYear >= 2026
+          ? 5310000
+          : resolved.regionalMinWageZone1 ?? 5310000,
+    };
+  }
+
+  public static calculateEligibleDependentSummary(
+    dependents: Array<{
+      profile_id?: string | null;
+      profileId?: string | null;
+      cccd?: string | null;
+      mst?: string | null;
+      is_valid_cqt?: boolean | null;
+      isValidCqt?: boolean | null;
+      months_applied?: number | string | null;
+      monthsApplied?: number | string | null;
+    }>,
+    profileId?: string | null
+  ): { totalMonths: number; eligibleCount: number; excludedCount: number } {
+    if (!Array.isArray(dependents) || dependents.length === 0) {
+      return { totalMonths: 0, eligibleCount: 0, excludedCount: 0 };
+    }
+
+    const seenCccd = new Set<string>();
+    const seenMst = new Set<string>();
+    let totalMonths = 0;
+    let eligibleCount = 0;
+    let excludedCount = 0;
+
+    for (const dep of dependents) {
+      const depProfileId = dep.profile_id ?? dep.profileId ?? null;
+      if (profileId && depProfileId && depProfileId !== profileId) {
+        excludedCount++;
+        continue;
+      }
+
+      const validCqt = dep.is_valid_cqt !== undefined ? dep.is_valid_cqt : dep.isValidCqt;
+      if (validCqt === false) {
+        excludedCount++;
+        continue;
+      }
+
+      const cleanCccd = String(dep.cccd || '').trim().replace(/\s/g, '');
+      const cleanMst = String(dep.mst || '').trim().replace(/[-\s]/g, '');
+
+      if ((cleanCccd && seenCccd.has(cleanCccd)) || (cleanMst && seenMst.has(cleanMst))) {
+        excludedCount++;
+        continue;
+      }
+
+      if (cleanCccd) seenCccd.add(cleanCccd);
+      if (cleanMst) seenMst.add(cleanMst);
+
+      const rawMonths = Number(dep.months_applied ?? dep.monthsApplied ?? 0);
+      const clampedMonths = Number.isNaN(rawMonths)
+        ? 0
+        : Math.min(12, Math.max(0, Math.round(rawMonths)));
+
+      if (clampedMonths <= 0) {
+        excludedCount++;
+        continue;
+      }
+
+      totalMonths += clampedMonths;
+      eligibleCount++;
+    }
+
+    return { totalMonths, eligibleCount, excludedCount };
   }
 
   public static calculate(params: {
@@ -251,6 +334,7 @@ export class TaxCalculatorEngine {
     charityDeduction?: number;
     voluntaryPensionDeduction?: number;
     taxDeducted?: number;
+    monthsWorked?: number;
     config?: DynamicTaxConfig;
   }): TaxCalculationBreakdown {
     const personalMonthlyRate = params.config?.personalMonthly ?? TAX_CONSTANTS.PERSONAL_DEDUCTION_MONTHLY;
@@ -266,9 +350,22 @@ export class TaxCalculatorEngine {
     const dependentDeduction = this.roundCurrency(depMonths * dependentMonthlyRate);
 
     const baseSalary = params.config?.baseSalary ?? TAX_CONSTANTS.BASE_SALARY;
+    const regionalMinWageZone1 = params.config?.regionalMinWageZone1 ?? 5310000;
     const maxInsuranceMultiplier = params.config?.maxInsuranceBaseMultiplier ?? TAX_CONSTANTS.MAX_INSURANCE_BASE_MULTIPLIER;
-    const totalInsuranceRate = params.config?.totalInsuranceRate ?? TAX_CONSTANTS.DEFAULT_TOTAL_INSURANCE_RATE;
-    const maxInsuranceYearly = this.roundCurrency(baseSalary * maxInsuranceMultiplier * 12 * (totalInsuranceRate / 100));
+    const socialRate = params.config?.socialInsuranceRate ?? 8.0;
+    const healthRate = params.config?.healthInsuranceRate ?? 1.5;
+    const unemploymentRate = params.config?.unemploymentInsuranceRate ?? 1.0;
+    const insuranceMonths = Math.min(
+      12,
+      Math.max(1, params.monthsWorked ?? (params.personalDeductionMonths !== undefined ? params.personalDeductionMonths : 12))
+    );
+    const maxBhxhBhytYearly = this.roundCurrency(
+      baseSalary * maxInsuranceMultiplier * insuranceMonths * ((socialRate + healthRate) / 100)
+    );
+    const maxBhtnYearly = this.roundCurrency(
+      regionalMinWageZone1 * maxInsuranceMultiplier * insuranceMonths * (unemploymentRate / 100)
+    );
+    const maxInsuranceYearly = this.roundCurrency(maxBhxhBhytYearly + maxBhtnYearly);
 
     const rawInsurance = Math.max(0, this.roundCurrency(params.insuranceDeduction || 0));
     const insuranceDeduction = maxInsuranceYearly > 0 ? Math.min(rawInsurance, maxInsuranceYearly) : rawInsurance;

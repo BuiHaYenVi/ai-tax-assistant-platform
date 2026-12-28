@@ -86,3 +86,104 @@ export function resolveProfileObligation(
     isExemptUnder50k: financial?.isExemptUnder50k ?? false,
   });
 }
+
+export function resolvePersonalUnitRate(
+  taxYear?: number | null,
+  dynamicMonthlyRate?: number | null
+): number {
+  if (taxYear !== undefined && taxYear !== null && taxYear <= 2025) {
+    return 11000000;
+  }
+  const rate = Number(dynamicMonthlyRate || 0);
+  return rate > 0 ? rate : 15500000;
+}
+
+export function resolveDependentUnitRate(
+  taxYear?: number | null,
+  dynamicMonthlyRate?: number | null
+): number {
+  if (taxYear !== undefined && taxYear !== null && taxYear <= 2025) {
+    return 4400000;
+  }
+  const rate = Number(dynamicMonthlyRate || 0);
+  return rate > 0 ? rate : 6200000;
+}
+
+export interface EligibleDependentInput {
+  id?: string;
+  profileId?: string | null;
+  cccd?: string | null;
+  mst?: string | null;
+  isValidCqt?: boolean | null;
+  monthsApplied?: number | string | null;
+}
+
+export function calculateEligibleDependentDeduction<T extends EligibleDependentInput>(
+  dependents: T[],
+  taxYear?: number | null,
+  dynamicMonthlyRate?: number | null,
+  activeProfileId?: string | null
+): {
+  eligibleDependents: T[];
+  totalMonths: number;
+  monthlyRate: number;
+  totalDeduction: number;
+  excludedCount: number;
+} {
+  const monthlyRate = resolveDependentUnitRate(taxYear, dynamicMonthlyRate);
+  if (!Array.isArray(dependents) || dependents.length === 0) {
+    return {
+      eligibleDependents: [],
+      totalMonths: 0,
+      monthlyRate,
+      totalDeduction: 0,
+      excludedCount: 0,
+    };
+  }
+
+  const seenCccd = new Set<string>();
+  const seenMst = new Set<string>();
+  const eligibleDependents: T[] = [];
+  let totalMonths = 0;
+  let excludedCount = 0;
+
+  for (const dep of dependents) {
+    if (activeProfileId && dep.profileId && dep.profileId !== activeProfileId) {
+      excludedCount++;
+      continue;
+    }
+    if (dep.isValidCqt === false) {
+      excludedCount++;
+      continue;
+    }
+
+    const cleanCccd = String(dep.cccd || '').trim().replace(/\s/g, '');
+    const cleanMst = String(dep.mst || '').trim().replace(/[-\s]/g, '');
+    if ((cleanCccd && seenCccd.has(cleanCccd)) || (cleanMst && seenMst.has(cleanMst))) {
+      excludedCount++;
+      continue;
+    }
+    if (cleanCccd) seenCccd.add(cleanCccd);
+    if (cleanMst) seenMst.add(cleanMst);
+
+    const rawMonths = Number(dep.monthsApplied ?? 0);
+    const clampedMonths = Number.isNaN(rawMonths)
+      ? 0
+      : Math.min(12, Math.max(0, Math.round(rawMonths)));
+    if (clampedMonths <= 0) {
+      excludedCount++;
+      continue;
+    }
+
+    totalMonths += clampedMonths;
+    eligibleDependents.push(dep);
+  }
+
+  return {
+    eligibleDependents,
+    totalMonths,
+    monthlyRate,
+    totalDeduction: Math.round(totalMonths * monthlyRate),
+    excludedCount,
+  };
+}

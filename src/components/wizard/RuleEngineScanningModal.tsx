@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Loader2, ShieldCheck } from 'lucide-react';
+import { useTaxFiling } from '../../contexts/TaxFilingContext';
 
 interface RuleEngineScanningModalProps {
   isOpen: boolean;
@@ -10,7 +11,9 @@ export const RuleEngineScanningModal: React.FC<RuleEngineScanningModalProps> = (
   isOpen,
   onComplete
 }) => {
-  const [phase, setPhase] = useState<number>(0); // 0: init, 1: step 1 done, 2: step 2 done, 3: step 3 done & all valid
+  const { activeProfile, selectedTaxYear } = useTaxFiling();
+  const displayTaxYear = Number(activeProfile?.taxYear || selectedTaxYear || new Date().getFullYear());
+  const [phase, setPhase] = useState<number>(0);
 
   useEffect(() => {
     if (!isOpen) {
@@ -62,7 +65,7 @@ export const RuleEngineScanningModal: React.FC<RuleEngineScanningModalProps> = (
         {/* Top Tag */}
         <div className="inline-flex items-center gap-2 bg-emerald-950/70 border border-emerald-500/40 text-emerald-400 text-[10px] font-bold px-3 py-1 rounded-full uppercase tracking-wider mb-2">
           <ShieldCheck className="w-3.5 h-3.5" />
-          <span>ThuTra AI Rule Engine 2024</span>
+          <span>ThuTra AI Rule Engine {displayTaxYear}</span>
         </div>
 
         {/* Header */}
@@ -179,7 +182,7 @@ export const RuleEngineScanningModal: React.FC<RuleEngineScanningModalProps> = (
         }`}>
           <CheckCircle2 className="w-4 h-4 text-emerald-400" />
           <span className="font-extrabold text-xs">
-            Hoàn tất! 15/15 rules hợp lệ
+            Hoàn tất rà soát quy tắc thuế kỳ {displayTaxYear}!
           </span>
         </div>
       </div>

@@ -182,7 +182,10 @@ export const TaxRefundBanner: React.FC<TaxRefundBannerProps> = ({ auditRunId: pr
             </h4>
 
             <p className="text-[10px] text-slate-400 leading-tight">
-              {activeProfile?.routingLegalBasis || 'Xác định nơi nộp hồ sơ theo Nơi cư trú và làm việc (Nghị định 126/2020/NĐ-CP)'}
+              {activeProfile?.routingLegalBasis ||
+                (taxYear <= 2025
+                  ? 'Xác định nơi nộp hồ sơ theo Nơi cư trú và làm việc (Nghị định 126/2020/NĐ-CP)'
+                  : 'Xác định nơi nộp hồ sơ theo nơi cư trú/làm việc (Luật QLT 108/2025/QH15 & NĐ 252/2026/NĐ-CP)')}
             </p>
           </div>
         </div>

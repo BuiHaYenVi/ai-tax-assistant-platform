@@ -68,6 +68,14 @@ router.delete(
 );
 
 router.post(
+  '/documents/:id/repair',
+  authMiddleware,
+  requireRoles('admin_manager', 'super_admin'),
+  dbSessionMiddleware,
+  ragController.repair.bind(ragController)
+);
+
+router.post(
   '/query',
   authMiddleware,
   requireRoles('admin_manager', 'super_admin'),

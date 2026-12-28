@@ -63,16 +63,14 @@ export class DependentRepository {
     return res.rows[0] || null;
   }
 
-  /**
-   * Đăng ký người phụ thuộc mới
-   */
   public async create(
     client: PoolClient,
     userId: string,
     dto: CreateDependentDto
   ): Promise<DependentDbEntity> {
-    const monthlyDeduction = 4400000;
-    const totalDeduction = dto.monthsApplied * monthlyDeduction;
+    const clampedMonths = Math.min(12, Math.max(0, Number(dto.monthsApplied || 0)));
+    const monthlyDeduction = Number(dto.monthlyDeduction || 6200000);
+    const totalDeduction = clampedMonths * monthlyDeduction;
 
     const query = `
       INSERT INTO dependents (
@@ -112,7 +110,7 @@ export class DependentRepository {
       dto.isValidCqt !== undefined ? dto.isValidCqt : true,
       dto.startMonth,
       dto.endMonth,
-      dto.monthsApplied,
+      clampedMonths,
       monthlyDeduction,
       totalDeduction,
       dto.commitmentChecked !== undefined ? dto.commitmentChecked : true,
@@ -123,23 +121,27 @@ export class DependentRepository {
     return res.rows[0];
   }
 
-  /**
-   * Cập nhật thông tin người phụ thuộc
-   */
   public async update(
     client: PoolClient,
     id: string,
     dto: UpdateDependentDto
   ): Promise<DependentDbEntity | null> {
-    let deductionUpdateClause = '';
-    const monthlyDeduction = 4400000;
+    const existingRes = await client.query<DependentDbEntity>(
+      `SELECT months_applied, monthly_deduction FROM dependents WHERE id = $1 AND (user_id = current_app_user_id() OR is_super_admin()) LIMIT 1`,
+      [id]
+    );
+    const existingRow = existingRes.rows[0];
+    if (!existingRow) return null;
 
-    // Nếu có cập nhật monthsApplied thì tính lại total_deduction
-    let totalDeduction: number | null = null;
-    if (dto.monthsApplied !== undefined) {
-      totalDeduction = dto.monthsApplied * monthlyDeduction;
-      deductionUpdateClause = `, total_deduction = ${totalDeduction}`;
-    }
+    const nextMonths =
+      dto.monthsApplied !== undefined
+        ? Math.min(12, Math.max(0, Number(dto.monthsApplied)))
+        : Math.min(12, Math.max(0, Number(existingRow.months_applied || 0)));
+    const nextMonthlyRate =
+      dto.monthlyDeduction !== undefined
+        ? Number(dto.monthlyDeduction)
+        : Number(existingRow.monthly_deduction || 6200000);
+    const totalDeduction = nextMonths * nextMonthlyRate;
 
     const query = `
       UPDATE dependents
@@ -154,10 +156,11 @@ export class DependentRepository {
         is_valid_cqt = COALESCE($9, is_valid_cqt),
         start_month = COALESCE($10, start_month),
         end_month = COALESCE($11, end_month),
-        months_applied = COALESCE($12, months_applied),
-        commitment_checked = COALESCE($13, commitment_checked),
-        proof_document_id = COALESCE($14, proof_document_id)
-        ${deductionUpdateClause},
+        months_applied = $12,
+        monthly_deduction = $13,
+        total_deduction = $14,
+        commitment_checked = COALESCE($15, commitment_checked),
+        proof_document_id = COALESCE($16, proof_document_id),
         updated_at = CLOCK_TIMESTAMP()
       WHERE id = $1 AND (user_id = current_app_user_id() OR is_super_admin())
       RETURNING *;
@@ -175,7 +178,9 @@ export class DependentRepository {
       dto.isValidCqt ?? null,
       dto.startMonth ?? null,
       dto.endMonth ?? null,
-      dto.monthsApplied ?? null,
+      nextMonths,
+      nextMonthlyRate,
+      totalDeduction,
       dto.commitmentChecked ?? null,
       dto.proofDocumentId ?? null,
     ];

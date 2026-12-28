@@ -10,6 +10,11 @@ import { adminApi } from '../../services/admin.api';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTaxFiling } from '../../contexts/TaxFilingContext';
 import { useToast } from '../../contexts/ToastContext';
+import {
+  resolveDependentUnitRate,
+  resolvePersonalUnitRate,
+  calculateEligibleDependentDeduction,
+} from '../../utils/taxSettlementUtils';
 import type { PersonalTaxpayer, Dependent } from '../../data/mockWizardStep1';
 import type { CreateDependentDto } from '../../types/business.types';
 
@@ -28,14 +33,21 @@ export const WizardStep1Page: React.FC<WizardStep1PageProps> = ({
   const { toast } = useToast();
   const { 
     activeProfile, 
-    profilesList, 
-    selectActiveProfile, 
-    dependents: apiDependents, 
-    addDependent, 
+    selectedTaxYear,
+    profilesList,
+    selectActiveProfile,
+    dependents: apiDependents,
+    incomeSources,
+    addDependent,
     updateDependent,
-    removeDependent, 
-    createNewProfile 
+    removeDependent,
+    createNewProfile,
+    updateActiveProfile,
   } = useTaxFiling();
+
+  const isProfileLocked = ['submitted', 'accepted', 'refund_processed'].includes(
+    activeProfile?.filingStatus || ''
+  );
 
   const [taxpayer, setTaxpayer] = useState<PersonalTaxpayer>(() => {
     let savedLocal: any = null;
@@ -78,14 +90,23 @@ export const WizardStep1Page: React.FC<WizardStep1PageProps> = ({
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingDependent, setEditingDependent] = useState<Dependent | null>(null);
-  const [dependentMonthlyRate, setDependentMonthlyRate] = useState<number>(4400000);
+  const [publicRates, setPublicRates] = useState<{
+    personalMonthly: number;
+    dependentMonthly: number;
+  }>({
+    personalMonthly: 15500000,
+    dependentMonthly: 6200000,
+  });
 
   useEffect(() => {
     let isMounted = true;
     adminApi.getPublicSettings()
       .then((res) => {
-        if (isMounted && res.success && res.data?.dependentDeductionMonthly) {
-          setDependentMonthlyRate(Number(res.data.dependentDeductionMonthly));
+        if (isMounted && res.success && res.data) {
+          setPublicRates({
+            personalMonthly: Number(res.data.personalDeductionMonthly) || 15500000,
+            dependentMonthly: Number(res.data.dependentDeductionMonthly) || 6200000,
+          });
         }
       })
       .catch((err) => {
@@ -97,13 +118,11 @@ export const WizardStep1Page: React.FC<WizardStep1PageProps> = ({
     };
   }, []);
 
-  // Hàm sinh CCCD 12 số chuẩn Đề án 06 hợp lệ (mã tỉnh 079 + thế kỷ/năm 225 + 6 số ngẫu nhiên)
-  const generateSafeCccd = (): string => {
-    const random6 = Math.floor(100000 + Math.random() * 900000).toString();
-    return `079225${random6}`;
-  };
+  const currentTaxYear = Number(activeProfile?.taxYear || selectedTaxYear || new Date().getFullYear());
+  const personalMonthlyRate = resolvePersonalUnitRate(currentTaxYear, publicRates.personalMonthly);
+  const dependentMonthlyRate = resolveDependentUnitRate(currentTaxYear, publicRates.dependentMonthly);
+  const personalYearlyRate = personalMonthlyRate * 12;
 
-  // Hàm chuẩn hóa mối quan hệ người phụ thuộc sang enum hợp lệ
   const mapRelationToType = (relationText?: string): 'mother' | 'father' | 'child_under_18' | 'child_over_18_student' | 'disabled_relative' | 'spouse' | 'other' => {
     if (!relationText) return 'child_under_18';
     const lower = relationText.toLowerCase();
@@ -121,32 +140,43 @@ export const WizardStep1Page: React.FC<WizardStep1PageProps> = ({
     return 'other';
   };
 
-  // Ánh xạ danh sách NPT từ server sang cấu trúc giao diện
   const uiDependents: Dependent[] = useMemo(() => {
-    return apiDependents.map((d, index) => ({
-      id: d.id,
-      index: index + 1,
-      title: `Người phụ thuộc #${index + 1}: ${d.fullName}`,
-      fullName: d.fullName,
-      relation: d.relationTitle || (d.relationType === 'child_under_18' ? 'Con dưới 18 tuổi' : 'Người phụ thuộc hợp pháp'),
-      relationType: d.relationType,
-      cccd: d.cccd || 'Chưa cung cấp',
-      birthDate: d.dateOfBirth || 'Chưa cung cấp',
-      mst: d.mst || '',
-      hasMst: Boolean(d.mst),
-      isValidCqt: true,
-      startMonth: d.startMonth || '01/2025',
-      endMonth: d.endMonth || '12/2025',
-      monthsApplied: d.monthsApplied || 12,
-      monthlyDeduction: d.monthlyDeduction || dependentMonthlyRate,
-      totalDeduction: d.totalDeduction || (d.monthsApplied || 12) * dependentMonthlyRate,
-      commitmentChecked: true,
-    }));
-  }, [apiDependents, dependentMonthlyRate]);
+    return apiDependents.map((d, index) => {
+      const clampedMonths = Math.min(12, Math.max(0, Number(d.monthsApplied ?? 0)));
+      return {
+        id: d.id,
+        index: index + 1,
+        title: `Người phụ thuộc #${index + 1}: ${d.fullName}`,
+        fullName: d.fullName,
+        relation: d.relationTitle || (d.relationType === 'child_under_18' ? 'Con dưới 18 tuổi' : 'Người phụ thuộc hợp pháp'),
+        relationType: d.relationType,
+        cccd: d.cccd || 'Chưa cung cấp',
+        birthDate: d.dateOfBirth || 'Chưa cung cấp',
+        mst: d.mst || '',
+        hasMst: Boolean(d.mst),
+        isValidCqt: d.isValidCqt !== false,
+        startMonth: d.startMonth || `${currentTaxYear}-01`,
+        endMonth: d.endMonth || `${currentTaxYear}-12`,
+        monthsApplied: clampedMonths,
+        monthlyDeduction: dependentMonthlyRate,
+        totalDeduction: clampedMonths * dependentMonthlyRate,
+        commitmentChecked: d.commitmentChecked !== false,
+      };
+    });
+  }, [apiDependents, dependentMonthlyRate, currentTaxYear]);
 
-  const totalDependentDeduction = uiDependents.reduce((sum, d) => sum + d.totalDeduction, 0);
+  const dependentSummary = useMemo(
+    () =>
+      calculateEligibleDependentDeduction(
+        apiDependents,
+        currentTaxYear,
+        publicRates.dependentMonthly,
+        activeProfile?.id
+      ),
+    [apiDependents, currentTaxYear, publicRates.dependentMonthly, activeProfile?.id]
+  );
+  const totalDependentDeduction = dependentSummary.totalDeduction;
 
-  // Taxpayer field change
   const handleTaxpayerChange = (field: keyof PersonalTaxpayer, value: string) => {
     setTaxpayer((prev) => ({
       ...prev,
@@ -156,58 +186,80 @@ export const WizardStep1Page: React.FC<WizardStep1PageProps> = ({
 
   const ensureProfileId = async (): Promise<string> => {
     if (activeProfile?.id) return activeProfile.id;
+    const fallbackYear = Number(selectedTaxYear || new Date().getFullYear());
     if (profilesList && profilesList.length > 0) {
-      const match2025 = profilesList.find((p) => p.taxYear === 2025) || profilesList[0];
-      await selectActiveProfile(match2025.id);
-      return match2025.id;
+      const match = profilesList.find((p) => Number(p.taxYear) === fallbackYear) || profilesList[0];
+      await selectActiveProfile(match.id);
+      return match.id;
     }
-    const created = await createNewProfile(2025, '105', 'Cục Thuế TP Hồ Chí Minh');
+    const created = await createNewProfile(fallbackYear, '105', 'Cục Thuế TP Hồ Chí Minh');
     return created.id;
   };
 
-  // Add or update dependent
+  const normalizePeriodMonth = (rawMonth: string | undefined, taxYear: number, fallbackSuffix: string): string => {
+    if (rawMonth && /^\d{4}-\d{2}$/.test(rawMonth)) {
+      const mNum = Math.min(12, Math.max(1, Number(rawMonth.slice(5, 7)) || 1));
+      return `${taxYear}-${String(mNum).padStart(2, '0')}`;
+    }
+    if (rawMonth && /^\d{2}\/\d{4}$/.test(rawMonth)) {
+      const mNum = Math.min(12, Math.max(1, Number(rawMonth.slice(0, 2)) || 1));
+      return `${taxYear}-${String(mNum).padStart(2, '0')}`;
+    }
+    return `${taxYear}-${fallbackSuffix}`;
+  };
+
   const handleSaveDependent = async (depData: Partial<Dependent>) => {
+    if (isProfileLocked) {
+      toast.error('Hồ sơ đã khóa chỉnh sửa', 'Hồ sơ kỳ này đã nộp hoặc tiếp nhận chính thức.');
+      return;
+    }
+    const rawCccdDigits = (depData.cccd || '').replace(/\D/g, '');
+    if (rawCccdDigits.length !== 12) {
+      toast.error('Thiếu hoặc sai định dạng CCCD', 'Vui lòng nhập đúng 12 chữ số CCCD của người phụ thuộc.');
+      return;
+    }
     try {
       const profileId = await ensureProfileId();
-      const currentYear = activeProfile?.taxYear || 2025;
+      const currentYear = Number(activeProfile?.taxYear || selectedTaxYear || new Date().getFullYear());
+      const startMonth = normalizePeriodMonth(depData.startMonth, currentYear, '01');
+      const rawEndMonth = normalizePeriodMonth(depData.endMonth, currentYear, '12');
+      const sNum = Number(startMonth.slice(5, 7)) || 1;
+      const eNum = Math.max(sNum, Number(rawEndMonth.slice(5, 7)) || 12);
+      const endMonth = `${currentYear}-${String(eNum).padStart(2, '0')}`;
+      const rangeMonths = eNum - sNum + 1;
+      const monthsApplied =
+        Number(depData.monthsApplied) >= 1 && Number(depData.monthsApplied) <= 12
+          ? Number(depData.monthsApplied)
+          : rangeMonths;
 
-      // Chuẩn hóa CCCD 12 số sạch sẽ
-      const rawCccdDigits = (depData.cccd || '').replace(/\D/g, '');
-      const cleanCccd = rawCccdDigits.length === 12 ? rawCccdDigits : generateSafeCccd();
-
-      // Chuẩn hóa mối quan hệ
       const relationType = mapRelationToType(depData.relationType || depData.relation);
       const relationTitle = depData.relation || 'Người phụ thuộc';
-      const monthsApplied = Number(depData.monthsApplied) >= 1 && Number(depData.monthsApplied) <= 12 
-        ? Number(depData.monthsApplied) 
-        : 12;
 
       if (editingDependent?.id) {
-        // Cập nhật người phụ thuộc hiện hữu
         await updateDependent(editingDependent.id, {
           fullName: (depData.fullName || editingDependent.fullName).trim(),
           relationType,
           relationTitle,
-          cccd: cleanCccd,
+          cccd: rawCccdDigits,
           mst: depData.mst?.trim() || undefined,
           dateOfBirth: depData.birthDate || undefined,
-          startMonth: `${currentYear}-01`,
-          endMonth: `${currentYear}-12`,
+          startMonth,
+          endMonth,
           monthsApplied,
+          commitmentChecked: depData.commitmentChecked,
         });
         toast.success('✓ Cập nhật thông tin người phụ thuộc thành công.');
       } else {
-        // Thêm người phụ thuộc mới
         const payload: CreateDependentDto = {
           profileId,
           fullName: (depData.fullName || 'Người phụ thuộc mới').trim(),
           relationType,
           relationTitle,
-          cccd: cleanCccd,
+          cccd: rawCccdDigits,
           mst: depData.mst?.trim() || undefined,
           dateOfBirth: depData.birthDate || undefined,
-          startMonth: `${currentYear}-01`,
-          endMonth: `${currentYear}-12`,
+          startMonth,
+          endMonth,
           monthsApplied,
           commitmentChecked: depData.commitmentChecked !== undefined ? depData.commitmentChecked : true,
         };
@@ -215,17 +267,19 @@ export const WizardStep1Page: React.FC<WizardStep1PageProps> = ({
         await addDependent(payload);
         toast.success('✓ Thêm người phụ thuộc thành công! Đã cập nhật mức giảm trừ gia cảnh.');
       }
+      setEditingDependent(null);
+      setIsModalOpen(false);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Không thể lưu người phụ thuộc. Vui lòng kiểm tra lại thông tin!';
       toast.error(msg);
-    } finally {
-      setEditingDependent(null);
-      setIsModalOpen(false);
     }
   };
 
-  // Delete dependent
   const handleDeleteDependent = async (id: string) => {
+    if (isProfileLocked) {
+      toast.error('Hồ sơ đã khóa chỉnh sửa', 'Hồ sơ kỳ này đã nộp hoặc tiếp nhận chính thức.');
+      return;
+    }
     if (window.confirm('Bạn có chắc chắn muốn xóa người phụ thuộc này khỏi hồ sơ?')) {
       try {
         await removeDependent(id);
@@ -237,39 +291,49 @@ export const WizardStep1Page: React.FC<WizardStep1PageProps> = ({
     }
   };
 
-  // Toggle commitment
-  const handleToggleCommitment = (_id: string) => {
-    // Không bắt buộc gọi API cho checkbox cam kết giao diện
-  };
-
-  // Quick add dependent
-  const handleQuickAdd = async (fullName: string, relation: string) => {
+  const handleToggleCommitment = async (id: string) => {
+    if (isProfileLocked) return;
+    const target = uiDependents.find((d) => d.id === id);
+    if (!target) return;
     try {
-      const profileId = await ensureProfileId();
-      const currentYear = activeProfile?.taxYear || 2025;
-      const relationType = mapRelationToType(relation);
-      const safeCccd = generateSafeCccd();
-
-      await addDependent({
-        profileId,
-        fullName: fullName.trim(),
-        relationType,
-        relationTitle: relation,
-        cccd: safeCccd,
-        startMonth: `${currentYear}-01`,
-        endMonth: `${currentYear}-12`,
-        monthsApplied: 12,
-        commitmentChecked: true,
-      });
-      toast.success('✓ Thêm người phụ thuộc thành công! Đã cập nhật mức giảm trừ gia cảnh.');
+      await updateDependent(id, { commitmentChecked: !target.commitmentChecked });
+      toast.success('Đã cập nhật trạng thái cam kết người phụ thuộc.');
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Không thể thêm nhanh người phụ thuộc.';
+      const msg = err instanceof Error ? err.message : 'Không thể cập nhật cam kết.';
       toast.error(msg);
     }
   };
 
-  // Mở modal form đầy đủ với thông tin điền sẵn từ thanh nhập nhanh
+  const handleToggleAuthorizedFinalization = async (next: boolean) => {
+    if (isProfileLocked) return;
+    try {
+      await ensureProfileId();
+      await updateActiveProfile({ isAuthorizedFinalization: next });
+      toast.success(
+        next
+          ? 'Đã bật ủy quyền quyết toán thuế tại tổ chức chi trả.'
+          : 'Đã chuyển sang tự quyết toán trực tiếp (Mẫu 02/QTT-TNCN).'
+      );
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Không thể cập nhật trạng thái ủy quyền.';
+      toast.error(msg);
+    }
+  };
+
+  const handleQuickAdd = async (fullName: string, relation: string) => {
+    if (isProfileLocked) {
+      toast.error('Hồ sơ đã khóa chỉnh sửa', 'Hồ sơ kỳ này đã nộp hoặc tiếp nhận chính thức.');
+      return;
+    }
+    handleOpenAddModalWithPrefill(fullName, relation);
+    toast.info('Vui lòng nhập đủ 12 số CCCD người phụ thuộc để hoàn tất lưu hồ sơ.');
+  };
+
   const handleOpenAddModalWithPrefill = (prefillName?: string, prefillRelation?: string) => {
+    if (isProfileLocked) {
+      toast.error('Hồ sơ đã khóa chỉnh sửa', 'Hồ sơ kỳ này đã nộp hoặc tiếp nhận chính thức.');
+      return;
+    }
     if (prefillName) {
       setEditingDependent({
         id: '',
@@ -278,13 +342,13 @@ export const WizardStep1Page: React.FC<WizardStep1PageProps> = ({
         fullName: prefillName,
         relation: prefillRelation || 'Con dưới 18 tuổi',
         relationType: mapRelationToType(prefillRelation),
-        cccd: generateSafeCccd(),
-        birthDate: '01/01/2015',
+        cccd: '',
+        birthDate: '',
         mst: '',
         hasMst: false,
         isValidCqt: true,
-        startMonth: '01/2025',
-        endMonth: '12/2025',
+        startMonth: `${currentTaxYear}-01`,
+        endMonth: `${currentTaxYear}-12`,
         monthsApplied: 12,
         monthlyDeduction: dependentMonthlyRate,
         totalDeduction: dependentMonthlyRate * 12,
@@ -316,21 +380,29 @@ export const WizardStep1Page: React.FC<WizardStep1PageProps> = ({
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             {/* Left Column: Personal Taxpayer & Dependents (~68%) */}
             <div className="lg:col-span-8 space-y-4">
-              {/* Section 1: Thông tin người nộp thuế (Bản thân) */}
               <PersonalTaxpayerCard
                 taxpayer={taxpayer}
+                taxYear={currentTaxYear}
+                personalMonthlyRate={personalMonthlyRate}
+                isAuthorizedFinalization={Boolean(activeProfile?.isAuthorizedFinalization)}
+                isReadOnly={isProfileLocked}
+                incomeSourcesCount={incomeSources.length}
+                onToggleAuthorizedFinalization={handleToggleAuthorizedFinalization}
                 onChangeTaxpayer={handleTaxpayerChange}
               />
 
-              {/* Section 2: Danh sách người phụ thuộc đăng ký giảm trừ */}
               <DependentListCard
                 dependents={uiDependents}
                 dependentMonthlyRate={dependentMonthlyRate}
+                taxYear={currentTaxYear}
+                isReadOnly={isProfileLocked}
                 onOpenAddModal={() => {
+                  if (isProfileLocked) return;
                   setEditingDependent(null);
                   setIsModalOpen(true);
                 }}
                 onEditDependent={(dep) => {
+                  if (isProfileLocked) return;
                   setEditingDependent(dep);
                   setIsModalOpen(true);
                 }}
@@ -345,9 +417,10 @@ export const WizardStep1Page: React.FC<WizardStep1PageProps> = ({
             <div className="lg:col-span-4 space-y-4">
               {/* Card 1: Tóm tắt Mức Giảm trừ Dự kiến */}
               <DeductionSummarySidebar
-                personalDeduction={132000000}
+                personalDeduction={personalYearlyRate}
                 dependentDeduction={totalDependentDeduction}
-                dependentCount={uiDependents.length}
+                dependentCount={dependentSummary.eligibleDependents.length}
+                totalMonths={dependentSummary.totalMonths}
                 dependentMonthlyRate={dependentMonthlyRate}
               />
 

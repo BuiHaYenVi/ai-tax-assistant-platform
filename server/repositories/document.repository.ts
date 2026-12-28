@@ -112,22 +112,26 @@ export class DocumentRepository {
     const values: any[] = [];
     let paramIndex = 1;
 
-    // Lọc theo loại chứng từ
     if (queryParams.docType) {
       conditions.push(`doc_type = $${paramIndex++}`);
       values.push(queryParams.docType);
     }
 
-    // Lọc theo trạng thái xác thực
     if (queryParams.status) {
       conditions.push(`verification_status = $${paramIndex++}`);
       values.push(queryParams.status);
     }
 
-    // Lọc theo năm tính thuế trong metadata JSONB
-    if (queryParams.taxYear) {
-      conditions.push(`(ocr_extracted_payload->>'tax_year')::int = $${paramIndex++}`);
+    if (queryParams.profileId) {
+      conditions.push(`profile_id = $${paramIndex++}`);
+      values.push(queryParams.profileId);
+    } else if (queryParams.taxYear) {
+      conditions.push(`(
+        profile_id IN (SELECT id FROM tax_profiles WHERE user_id = current_app_user_id() AND tax_year = $${paramIndex})
+        OR (profile_id IS NULL AND (ocr_extracted_payload->>'tax_year')::int = $${paramIndex})
+      )`);
       values.push(queryParams.taxYear);
+      paramIndex++;
     }
 
     const whereClause = `WHERE ${conditions.join(' AND ')}`;
@@ -223,13 +227,11 @@ export class DocumentRepository {
     return (result.rowCount ?? 0) > 0;
   }
 
-  /**
-   * Tự động tìm hoặc khởi tạo Tax Profile theo năm quyết toán của người dùng
-   */
   public async findDuplicateDocument(
     client: PoolClient,
     userId: string,
     params: {
+      profileId?: string;
       fileHashSha256?: string | null;
       taxCodeIssuer?: string;
       documentNumber?: string;
@@ -240,6 +242,18 @@ export class DocumentRepository {
     const values: any[] = [userId];
     let paramIndex = 2;
 
+    if (params.profileId) {
+      conditions.push(`profile_id = $${paramIndex++}`);
+      values.push(params.profileId);
+    } else if (params.taxYear) {
+      conditions.push(`(
+        profile_id IN (SELECT id FROM tax_profiles WHERE user_id = $1 AND tax_year = $${paramIndex})
+        OR (ocr_extracted_payload->>'tax_year')::int = $${paramIndex}
+      )`);
+      values.push(params.taxYear);
+      paramIndex++;
+    }
+
     const orConditions: string[] = [];
     if (params.fileHashSha256) {
       orConditions.push(`file_hash_sha256 = $${paramIndex++}`);
@@ -247,15 +261,10 @@ export class DocumentRepository {
     }
 
     if (params.taxCodeIssuer && params.documentNumber && params.documentNumber.length > 2) {
-      const yearPart = params.taxYear ? `AND (ocr_extracted_payload->>'tax_year')::int = $${paramIndex++}` : '';
       orConditions.push(`(
         ocr_extracted_payload->>'tax_code_issuer' = $${paramIndex++} AND
         ocr_extracted_payload->>'document_number' = $${paramIndex++}
-        ${yearPart}
       )`);
-      if (params.taxYear) {
-        values.push(params.taxYear);
-      }
       values.push(params.taxCodeIssuer);
       values.push(params.documentNumber);
     }

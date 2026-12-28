@@ -134,10 +134,18 @@ export function build02QttXml(data: TaxSettlementExportData): string {
   const ct29 = formatXmlNumber(financial.charityDeduction);
   const ct30 = formatXmlNumber(effectiveInsuranceDeduction);
   const ct30b = formatXmlNumber(financial.voluntaryPensionDeduction);
+  const threshold = Number(financial.exemptionThreshold ?? 50000);
+  const isDeductedOverridden =
+    Math.round(effectiveTaxDeducted) !== Math.round(Number(financial.taxDeducted || 0));
+  const rawDiff = Math.max(0, Number(financial.taxLiability || 0) - effectiveTaxDeducted);
+  const computedIsExempt = isDeductedOverridden
+    ? rawDiff > 0 && rawDiff <= threshold
+    : Boolean(financial.isExemptUnder50k);
+
   const obligation = resolveTaxSettlement({
     taxLiability: financial.taxLiability,
     taxDeducted: effectiveTaxDeducted,
-    isExemptUnder50k: financial.isExemptUnder50k,
+    isExemptUnder50k: computedIsExempt,
   });
 
   const ct31 = formatXmlNumber(financial.taxableIncome);
@@ -185,7 +193,8 @@ export function build02QttXml(data: TaxSettlementExportData): string {
     .map((dep, index) => {
       const depMst = dep.mst ? escapeXml(dep.mst) : '';
       const depCccd = dep.cccd ? escapeXml(dep.cccd) : '';
-      const months = dep.monthsApplied || 12;
+      const rawMonths = Number(dep.monthsApplied ?? 0);
+      const months = Number.isNaN(rawMonths) ? 0 : Math.min(12, Math.max(0, Math.round(rawMonths)));
       return `        <ChiTietNPT>
           <stt>${index + 1}</stt>
           <hoVaTenNPT>${escapeXml(dep.fullName)}</hoVaTenNPT>

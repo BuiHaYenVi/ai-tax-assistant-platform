@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { X, Sparkles } from 'lucide-react';
+import { X } from 'lucide-react';
 import { adminApi } from '../../services/admin.api';
+import { useTaxFiling } from '../../contexts/TaxFilingContext';
+import { resolveDependentUnitRate } from '../../utils/taxSettlementUtils';
 import type { Dependent } from '../../data/mockWizardStep1';
 
 interface DependentModalProps {
@@ -33,23 +35,26 @@ export const DependentModal: React.FC<DependentModalProps> = ({
   onSave,
   initialData
 }) => {
+  const { activeProfile, selectedTaxYear } = useTaxFiling();
+  const effectiveTaxYear = Number(activeProfile?.taxYear || selectedTaxYear || new Date().getFullYear());
   const [fullName, setFullName] = useState('');
   const [relation, setRelation] = useState('Con dưới 18 tuổi');
   const [cccd, setCccd] = useState('');
   const [birthDate, setBirthDate] = useState('');
   const [mst, setMst] = useState('');
-  const [startMonth, setStartMonth] = useState('2025-01');
-  const [endMonth, setEndMonth] = useState('2025-12');
+  const [startMonth, setStartMonth] = useState(`${effectiveTaxYear}-01`);
+  const [endMonth, setEndMonth] = useState(`${effectiveTaxYear}-12`);
   const [monthsApplied, setMonthsApplied] = useState(12);
   const [commitmentChecked, setCommitmentChecked] = useState(true);
-  const [dependentMonthlyRate, setDependentMonthlyRate] = useState<number>(4400000);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [publicDependentMonthly, setPublicDependentMonthly] = useState<number>(6200000);
 
   useEffect(() => {
     let isMounted = true;
     adminApi.getPublicSettings()
       .then((res) => {
         if (isMounted && res.success && res.data?.dependentDeductionMonthly) {
-          setDependentMonthlyRate(Number(res.data.dependentDeductionMonthly));
+          setPublicDependentMonthly(Number(res.data.dependentDeductionMonthly));
         }
       })
       .catch((err) => {
@@ -61,16 +66,27 @@ export const DependentModal: React.FC<DependentModalProps> = ({
     };
   }, []);
 
+  const dependentMonthlyRate = resolveDependentUnitRate(effectiveTaxYear, publicDependentMonthly);
+
   useEffect(() => {
+    setFormError(null);
     if (initialData) {
       setFullName(initialData.fullName || '');
       setRelation(initialData.relation || 'Con dưới 18 tuổi');
       setCccd(initialData.cccd && /^\d{12}$/.test(initialData.cccd) ? initialData.cccd : '');
-      setBirthDate(initialData.birthDate || '');
+      setBirthDate(initialData.birthDate && initialData.birthDate !== 'Chưa cung cấp' ? initialData.birthDate : '');
       setMst(initialData.mst || '');
-      setStartMonth(initialData.startMonth || '2025-01');
-      setEndMonth(initialData.endMonth || '2025-12');
-      setMonthsApplied(initialData.monthsApplied || 12);
+      const initStart = initialData.startMonth && /^\d{4}-\d{2}$/.test(initialData.startMonth)
+        ? `${effectiveTaxYear}-${initialData.startMonth.slice(5, 7)}`
+        : `${effectiveTaxYear}-01`;
+      const initEnd = initialData.endMonth && /^\d{4}-\d{2}$/.test(initialData.endMonth)
+        ? `${effectiveTaxYear}-${initialData.endMonth.slice(5, 7)}`
+        : `${effectiveTaxYear}-12`;
+      const sNum = Math.min(12, Math.max(1, Number(initStart.slice(5, 7)) || 1));
+      const eNum = Math.min(12, Math.max(sNum, Number(initEnd.slice(5, 7)) || 12));
+      setStartMonth(`${effectiveTaxYear}-${String(sNum).padStart(2, '0')}`);
+      setEndMonth(`${effectiveTaxYear}-${String(eNum).padStart(2, '0')}`);
+      setMonthsApplied(Math.min(12, Math.max(1, Number(initialData.monthsApplied || eNum - sNum + 1))));
       setCommitmentChecked(initialData.commitmentChecked ?? true);
     } else {
       setFullName('');
@@ -78,31 +94,68 @@ export const DependentModal: React.FC<DependentModalProps> = ({
       setCccd('');
       setBirthDate('');
       setMst('');
-      setStartMonth('2025-01');
-      setEndMonth('2025-12');
+      setStartMonth(`${effectiveTaxYear}-01`);
+      setEndMonth(`${effectiveTaxYear}-12`);
       setMonthsApplied(12);
       setCommitmentChecked(true);
     }
-  }, [initialData, isOpen]);
+  }, [initialData, isOpen, effectiveTaxYear]);
 
   if (!isOpen) return null;
 
-  const handleGenerateSampleCccd = () => {
-    const random6 = Math.floor(100000 + Math.random() * 900000).toString();
-    setCccd(`079225${random6}`);
+  const parseMonthNum = (ym: string, fallback: number): number => {
+    const m = Number(ym.slice(5, 7));
+    return Number.isInteger(m) && m >= 1 && m <= 12 ? m : fallback;
+  };
+
+  const handleStartMonthChange = (newStart: string) => {
+    const sNum = parseMonthNum(newStart, 1);
+    const eNum = Math.max(sNum, parseMonthNum(endMonth, 12));
+    setStartMonth(`${effectiveTaxYear}-${String(sNum).padStart(2, '0')}`);
+    setEndMonth(`${effectiveTaxYear}-${String(eNum).padStart(2, '0')}`);
+    setMonthsApplied(eNum - sNum + 1);
+  };
+
+  const handleEndMonthChange = (newEnd: string) => {
+    const eNum = parseMonthNum(newEnd, 12);
+    const sNum = Math.min(eNum, parseMonthNum(startMonth, 1));
+    setStartMonth(`${effectiveTaxYear}-${String(sNum).padStart(2, '0')}`);
+    setEndMonth(`${effectiveTaxYear}-${String(eNum).padStart(2, '0')}`);
+    setMonthsApplied(eNum - sNum + 1);
+  };
+
+  const handleMonthsCountChange = (nextCount: number) => {
+    const clamped = Math.min(12, Math.max(1, nextCount));
+    let sNum = parseMonthNum(startMonth, 1);
+    let eNum = sNum + clamped - 1;
+    if (eNum > 12) {
+      eNum = 12;
+      sNum = Math.max(1, eNum - clamped + 1);
+    }
+    setStartMonth(`${effectiveTaxYear}-${String(sNum).padStart(2, '0')}`);
+    setEndMonth(`${effectiveTaxYear}-${String(eNum).padStart(2, '0')}`);
+    setMonthsApplied(clamped);
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
     if (!fullName.trim()) {
-      alert('Vui lòng nhập họ và tên người phụ thuộc.');
+      setFormError('Vui lòng nhập họ và tên người phụ thuộc.');
       return;
     }
 
     const cleanDigits = cccd.replace(/\D/g, '');
-    const finalCccd = cleanDigits.length === 12 
-      ? cleanDigits 
-      : `079225${Math.floor(100000 + Math.random() * 900000)}`;
+    if (cleanDigits.length !== 12) {
+      setFormError('Vui lòng nhập đúng 12 chữ số CCCD / Mã định danh cá nhân của người phụ thuộc.');
+      return;
+    }
+
+    const cleanMst = mst.replace(/\D/g, '');
+    if (mst.trim() && cleanMst.length !== 10 && cleanMst.length !== 13) {
+      setFormError('Mã số thuế người phụ thuộc (nếu có) phải gồm 10 hoặc 13 chữ số.');
+      return;
+    }
 
     const relationType = mapRelationToType(relation);
     const totalDeduction = monthsApplied * dependentMonthlyRate;
@@ -113,10 +166,10 @@ export const DependentModal: React.FC<DependentModalProps> = ({
       fullName: fullName.trim(),
       relation,
       relationType,
-      cccd: finalCccd,
-      birthDate: birthDate || '01/01/2015',
-      mst: mst.trim(),
-      hasMst: Boolean(mst.trim()),
+      cccd: cleanDigits,
+      birthDate: birthDate.trim(),
+      mst: cleanMst,
+      hasMst: Boolean(cleanMst),
       isValidCqt: true,
       startMonth,
       endMonth,
@@ -147,6 +200,11 @@ export const DependentModal: React.FC<DependentModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="p-5 space-y-4 text-xs">
+          {formError && (
+            <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-semibold">
+              {formError}
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {/* Họ và tên */}
             <div className="sm:col-span-2">
@@ -181,31 +239,21 @@ export const DependentModal: React.FC<DependentModalProps> = ({
               </select>
             </div>
 
-            {/* Số CCCD */}
             <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="font-semibold text-slate-700">
-                  Số CCCD / Mã định danh (12 số)
-                </label>
-                <button
-                  type="button"
-                  onClick={handleGenerateSampleCccd}
-                  className="text-[10px] text-[#046a4e] hover:text-[#03543e] font-bold flex items-center gap-0.5 cursor-pointer hover:underline"
-                >
-                  <Sparkles className="w-2.5 h-2.5" />
-                  <span>Tạo số mẫu</span>
-                </button>
-              </div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Số CCCD / Mã định danh (12 số) *
+              </label>
               <input
                 type="text"
+                required
                 maxLength={12}
                 value={cccd}
                 onChange={(e) => setCccd(e.target.value.replace(/\D/g, '').slice(0, 12))}
-                placeholder="079225123456"
+                placeholder="Nhập đủ 12 chữ số CCCD / ĐDCN"
                 className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono text-slate-800 outline-none focus:ring-2 focus:ring-[#046a4e]/20 focus:border-[#046a4e]"
               />
               <span className="text-[10px] text-slate-400 mt-0.5 block">
-                Chuẩn 12 chữ số (tự sinh ngẫu nhiên nếu để trống)
+                Bắt buộc đủ 12 chữ số chuẩn Đề án 06
               </span>
             </div>
 
@@ -237,7 +285,49 @@ export const DependentModal: React.FC<DependentModalProps> = ({
               />
             </div>
 
-            {/* Số tháng áp dụng */}
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Từ tháng (Năm {effectiveTaxYear})
+              </label>
+              <select
+                value={startMonth}
+                onChange={(e) => handleStartMonthChange(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-200 rounded-xl text-slate-800 outline-none focus:ring-2 focus:ring-[#046a4e]/20 focus:border-[#046a4e]"
+              >
+                {Array.from({ length: 12 }, (_, idx) => {
+                  const m = String(idx + 1).padStart(2, '0');
+                  const val = `${effectiveTaxYear}-${m}`;
+                  return (
+                    <option key={val} value={val}>
+                      Tháng {m}/{effectiveTaxYear}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Đến tháng (Năm {effectiveTaxYear})
+              </label>
+              <select
+                value={endMonth}
+                onChange={(e) => handleEndMonthChange(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-200 rounded-xl text-slate-800 outline-none focus:ring-2 focus:ring-[#046a4e]/20 focus:border-[#046a4e]"
+              >
+                {Array.from({ length: 12 }, (_, idx) => {
+                  const mNum = idx + 1;
+                  const m = String(mNum).padStart(2, '0');
+                  const val = `${effectiveTaxYear}-${m}`;
+                  return (
+                    <option key={val} value={val} disabled={mNum < parseMonthNum(startMonth, 1)}>
+                      Tháng {m}/{effectiveTaxYear}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+
             <div>
               <label className="block font-semibold text-slate-700 mb-1">
                 Số tháng áp dụng trong năm
@@ -247,7 +337,10 @@ export const DependentModal: React.FC<DependentModalProps> = ({
                 min={1}
                 max={12}
                 value={monthsApplied}
-                onChange={(e) => setMonthsApplied(Number(e.target.value) || 12)}
+                onChange={(e) => {
+                  const val = Math.round(Number(e.target.value));
+                  handleMonthsCountChange(Number.isNaN(val) ? 1 : val);
+                }}
                 className="w-full px-3 py-2 border border-slate-200 rounded-xl font-bold text-slate-800 outline-none"
               />
             </div>
@@ -275,7 +368,9 @@ export const DependentModal: React.FC<DependentModalProps> = ({
               className="mt-0.5 rounded text-[#046a4e] focus:ring-[#046a4e]"
             />
             <span className="text-[11px] text-slate-600 leading-relaxed">
-              Cam kết người phụ thuộc không có thu nhập hoặc thu nhập bình quân tháng trong năm dưới 1.000.000 VNĐ theo Điều 9 Thông tư 111/2013/TT-BTC.
+              {effectiveTaxYear >= 2026
+                ? 'Cam kết người phụ thuộc không có thu nhập hoặc thu nhập bình quân tháng trong năm không vượt quá 3.000.000 VNĐ theo Điều 3 Thông tư 87/2026/TT-BTC.'
+                : 'Cam kết người phụ thuộc không có thu nhập hoặc thu nhập bình quân tháng trong năm dưới 1.000.000 VNĐ theo Điều 9 Thông tư 111/2013/TT-BTC.'}
             </span>
           </label>
 

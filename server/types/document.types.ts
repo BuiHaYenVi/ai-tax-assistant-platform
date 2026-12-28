@@ -111,12 +111,10 @@ export interface TaxDocumentDbEntity {
   updated_at: string;
 }
 
-/**
- * DTO dữ liệu upload chứng từ
- */
 export interface UploadDocumentDto {
   docType?: DocumentType;
   taxYear?: number;
+  profileId?: string;
 }
 
 /**
@@ -147,15 +145,13 @@ export interface ConfirmDocumentDto {
   syncTaxpayerProfile?: SyncTaxpayerProfileDto; // Đồng bộ có chọn lọc thông tin cá nhân
 }
 
-/**
- * DTO truy vấn danh sách chứng từ (Pagination & Filtering)
- */
 export interface DocumentListQueryDto {
   page?: number;
   limit?: number;
   docType?: DocumentType;
   status?: VerificationStatus;
   taxYear?: number;
+  profileId?: string;
 }
 
 /**

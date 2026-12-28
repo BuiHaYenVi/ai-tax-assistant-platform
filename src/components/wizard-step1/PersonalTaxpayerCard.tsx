@@ -4,12 +4,31 @@ import type { PersonalTaxpayer } from '../../data/mockWizardStep1';
 
 interface PersonalTaxpayerCardProps {
   taxpayer: PersonalTaxpayer;
+  taxYear?: number;
+  personalMonthlyRate?: number;
+  isAuthorizedFinalization?: boolean;
+  isReadOnly?: boolean;
+  incomeSourcesCount?: number;
+  onToggleAuthorizedFinalization?: (next: boolean) => void;
   onChangeTaxpayer?: (field: keyof PersonalTaxpayer, value: string) => void;
 }
 
 export const PersonalTaxpayerCard: React.FC<PersonalTaxpayerCardProps> = ({
   taxpayer,
+  taxYear = new Date().getFullYear(),
+  personalMonthlyRate,
+  isAuthorizedFinalization = false,
+  isReadOnly = false,
+  incomeSourcesCount = 0,
+  onToggleAuthorizedFinalization,
 }) => {
+  const effectiveMonthly = personalMonthlyRate || (taxYear <= 2025 ? 11000000 : 15500000);
+  const effectiveYearly = effectiveMonthly * 12;
+  const formatVnd = (n: number) => new Intl.NumberFormat('vi-VN').format(n);
+  const legalResolution =
+    taxYear <= 2025
+      ? 'Nghị quyết số 954/2020/UBTVQH14 của Ủy ban Thường vụ Quốc hội'
+      : 'Điều 1 Nghị quyết số 110/2025/UBTVQH15 của Ủy ban Thường vụ Quốc hội';
   return (
     <div className="bg-white border border-slate-200/90 rounded-2xl p-5 shadow-xs space-y-4">
       {/* 1. Header */}
@@ -124,12 +143,36 @@ export const PersonalTaxpayerCard: React.FC<PersonalTaxpayerCardProps> = ({
         </div>
       </div>
 
-      {/* 3. Personal Deduction Notice Box */}
       <div className="bg-slate-50/80 border border-slate-200/90 rounded-xl p-3 px-3.5 flex items-start gap-2.5 text-xs text-slate-700">
         <ShieldCheck className="w-4 h-4 text-[#046a4e] shrink-0 mt-0.5" />
         <p className="leading-relaxed text-[11px] text-slate-600">
-          <strong className="text-slate-900 font-bold">Mức giảm trừ gia cảnh cho bản thân: 11.000.000 VNĐ/tháng (132.000.000 VNĐ/năm)</strong> được tự động áp dụng trọn 12 tháng theo quy định tại Nghị quyết số 954/2020/UBTVQH14 của Ủy ban Thường vụ Quốc hội.
+          <strong className="text-slate-900 font-bold">
+            Mức giảm trừ gia cảnh cho bản thân kỳ {taxYear}: {formatVnd(effectiveMonthly)} VNĐ/tháng ({formatVnd(effectiveYearly)} VNĐ/năm)
+          </strong>{' '}
+          được tự động áp dụng trọn 12 tháng theo quy định tại {legalResolution}.
         </p>
+      </div>
+
+      <div className="border border-slate-200/90 rounded-xl p-3 px-3.5 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+        <label className="flex items-start gap-2.5 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={isAuthorizedFinalization}
+            disabled={isReadOnly}
+            onChange={(e) => onToggleAuthorizedFinalization?.(e.target.checked)}
+            className="mt-0.5 rounded text-[#046a4e] focus:ring-[#046a4e] disabled:opacity-50"
+          />
+          <div>
+            <span className="font-bold text-slate-800 block">
+              Ủy quyền cho tổ chức chi trả quyết toán thuế thay (R13)
+            </span>
+            <span className="text-[11px] text-slate-500">
+              {incomeSourcesCount >= 2 && isAuthorizedFinalization
+                ? 'Cảnh báo: Hồ sơ có từ 2 nguồn thu nhập trở lên không đủ điều kiện ủy quyền theo Điểm d Khoản 6 Điều 8 NĐ 126/2020/NĐ-CP.'
+                : 'Chỉ bật nếu bạn chỉ có 1 nguồn thu nhập từ HĐLĐ >= 3 tháng trong năm tại 1 tổ chức duy nhất.'}
+            </span>
+          </div>
+        </label>
       </div>
     </div>
   );

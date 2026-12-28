@@ -16,6 +16,41 @@ function safeParseOcrPayload(raw: unknown): Record<string, any> {
   return {};
 }
 
+function parseOcrNumeric(raw: unknown): number {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? raw : 0;
+  }
+  if (typeof raw !== 'string') {
+    return 0;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return 0;
+  }
+  const cleaned = trimmed.replace(/[^\d.,-]/g, '');
+  if (!cleaned) {
+    return 0;
+  }
+  if (/^-?\d{1,3}(\.\d{3})+(,\d+)?$/.test(cleaned)) {
+    const num = Number(cleaned.replace(/\./g, '').replace(',', '.'));
+    return Number.isFinite(num) ? num : 0;
+  }
+  if (/^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(cleaned)) {
+    const num = Number(cleaned.replace(/,/g, ''));
+    return Number.isFinite(num) ? num : 0;
+  }
+  if (/^-?\d+\.\d{1,2}$/.test(cleaned)) {
+    const num = Number(cleaned);
+    return Number.isFinite(num) ? num : 0;
+  }
+  if (/^-?\d+,\d{1,2}$/.test(cleaned)) {
+    const num = Number(cleaned.replace(',', '.'));
+    return Number.isFinite(num) ? num : 0;
+  }
+  const fallback = Number(cleaned.replace(/[.,]/g, ''));
+  return Number.isFinite(fallback) ? fallback : 0;
+}
+
 export class RuleR12CharityDeduction implements BaseRule {
   public readonly code = 'R12';
   public readonly name = 'Kiểm tra giảm trừ đóng góp từ thiện, nhân đạo, khuyến học hợp lệ';
@@ -70,9 +105,12 @@ export class RuleR13AuthorizationEligibility implements BaseRule {
         message: 'Vi phạm điều kiện ủy quyền: Cá nhân có thu nhập từ 2 nơi trở lên không được ủy quyền quyết toán thay.',
         details: {
           incomeSourcesCount: context.incomeSources.length,
+          incomeSourceNames: context.incomeSources.map(
+            (s) => `${s.payerName}${s.payerMst ? ` (${s.payerMst})` : ''}`
+          ),
           isAuthorizedFinalization: isAuthorized,
         },
-        suggestedFix: 'Theo Điểm d Khoản 6 Điều 8 NĐ 126/2020/NĐ-CP, cá nhân có từ 2 nguồn thu nhập trở lên phải trực tiếp quyết toán với Cơ quan Thuế theo Mẫu 02/QTT-TNCN.',
+        suggestedFix: 'Theo Điểm d Khoản 6 Điều 8 NĐ 126/2020/NĐ-CP, cá nhân có từ 2 nguồn thu nhập trở lên phải trực tiếp quyết toán với Cơ quan Thuế theo Mẫu 02/QTT-TNCN (tắt tùy chọn ủy quyền tại Bước 1).',
       };
     }
 
@@ -150,7 +188,7 @@ export class RuleR14ElectronicCertificateReconciliation implements BaseRule {
     const totalWithheldSources = context.incomeSources.reduce((s, x) => s + Number(x.taxWithheld || 0), 0);
     const totalWithheldDocs = context.documents.reduce((s, d) => {
       const payload = safeParseOcrPayload(d.ocr_extracted_payload);
-      return s + Number(payload.tax_deducted || 0);
+      return s + parseOcrNumeric(payload.tax_deducted);
     }, 0);
     const diff = Math.abs(totalWithheldSources - totalWithheldDocs);
 
@@ -191,21 +229,34 @@ export class RuleR15SmallTaxExemption implements BaseRule {
     if (context.calculation?.isExemptUnder50k || (rawPayable > 0 && rawPayable <= exemptionThreshold)) {
       return {
         ruleCode: this.code,
-        ruleName: this.name,
+        ruleName: `Miễn nộp thêm thuế sau quyết toán khi phát sinh từ ${exemptionThreshold.toLocaleString('vi-VN')} VNĐ trở xuống`,
         severity: this.defaultSeverity,
         status: AuditStatus.PASSED,
         message: `Số thuế phát sinh phải nộp thêm (${rawPayable.toLocaleString('vi-VN')} VNĐ) nhỏ hơn hoặc bằng ${exemptionThreshold.toLocaleString('vi-VN')} VNĐ nên được miễn nộp theo Điểm b Khoản 2 Điều 79 Luật QLT 38/2019/QH14 và NĐ 126/2020/NĐ-CP.`,
-        details: { rawPayable, exemptionThreshold, taxPayableFinal: 0 },
+        details: {
+          taxLiability: liability,
+          taxDeducted: deducted,
+          rawPayable,
+          exemptionThreshold,
+          taxPayableFinal: 0,
+          isExemptUnder50k: true,
+        },
       };
     }
 
     return {
       ruleCode: this.code,
-      ruleName: this.name,
+      ruleName: `Miễn nộp thêm thuế sau quyết toán khi phát sinh từ ${exemptionThreshold.toLocaleString('vi-VN')} VNĐ trở xuống`,
       severity: this.defaultSeverity,
       status: AuditStatus.PASSED,
       message: `Áp dụng chuẩn ngưỡng miễn nộp thêm thuế quyết toán <= ${exemptionThreshold.toLocaleString('vi-VN')} VNĐ theo Luật QLT 38/2019/QH14 và NĐ 126/2020/NĐ-CP.`,
-      details: { exemptionThreshold, taxPayable: context.calculation?.taxPayable || 0 },
+      details: {
+        taxLiability: liability,
+        taxDeducted: deducted,
+        exemptionThreshold,
+        taxPayable: context.calculation?.taxPayable || 0,
+        isExemptUnder50k: false,
+      },
     };
   }
 }

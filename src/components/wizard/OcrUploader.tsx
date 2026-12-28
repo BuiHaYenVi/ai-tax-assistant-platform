@@ -6,20 +6,34 @@ import {
   Image, 
   Code, 
   Smartphone, 
-  CheckCircle2, 
-  Eye, 
-  Zap, 
-  Scan, 
+  CheckCircle2,
+  Eye,
+  Zap,
   RefreshCw,
   AlertTriangle,
   Edit3,
   ShieldAlert,
-  UserCheck
+  UserCheck,
+  Trash2
 } from 'lucide-react';
 import { documentApi } from '../../services/document.api';
+import { ApiClientError } from '../../types/api.types';
 import { useTaxFiling } from '../../contexts/TaxFilingContext';
+import { useToast } from '../../contexts/ToastContext';
 import { TaxpayerSyncModal } from './TaxpayerSyncModal';
 import type { ExtractedOcrData, ExtractedTaxpayerInfo } from '../../types/business.types';
+
+const sanitizeOcrCompanyName = (raw?: string | null): string => {
+  if (!raw) return '';
+  const cleaned = String(raw)
+    .replace(/^(?:(?:tên\s+)?(?:tổ chức|đơn vị)\s*(?:trả thu nhập|chi trả(?:\s*thu nhập)?)\s*[:\.\-\/]*\s*)+/i, '')
+    .replace(/^[:\-\/\s]+/, '')
+    .trim();
+  if (!cleaned || /[:：]$/.test(cleaned) || cleaned.toLowerCase().includes('để đối chiếu') || cleaned.toLowerCase().includes('không bị nhầm')) {
+    return '';
+  }
+  return cleaned;
+};
 
 export interface OcrExtractedResult {
   fileName: string;
@@ -62,28 +76,85 @@ export const OcrUploader: React.FC<OcrUploaderProps> = ({
   onOpenMobileCamera,
   onEditExtracted
 }) => {
-  const { activeProfile, refreshDocuments } = useTaxFiling();
-  const [currentFileName, setCurrentFileName] = useState<string>('Chung_Tu_Khau_Tru_2024.pdf');
-  const [currentConfidence, setCurrentConfidence] = useState<number>(98.5);
+  const { toast } = useToast();
+  const { activeProfile, selectedTaxYear, documents, refreshDocuments, removeDocument } = useTaxFiling();
+  const isProfileLocked = ['submitted', 'accepted', 'refund_processed'].includes(activeProfile?.filingStatus || '');
+  const [currentFileName, setCurrentFileName] = useState<string>('');
+  const [currentConfidence, setCurrentConfidence] = useState<number>(0);
   const [hasUploaded, setHasUploaded] = useState<boolean>(false);
   const [isScanning, setIsScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState(0);
   const [statusText, setStatusText] = useState<string>('AI Document Scanner đang trích xuất dữ liệu chứng từ...');
-  const [previewDocName, setPreviewDocName] = useState<string>('Chung_Tu_Khau_Tru_2024.pdf');
+  const [previewDocName, setPreviewDocName] = useState<string>('');
   const [lastExtracted, setLastExtracted] = useState<OcrExtractedResult | null>(null);
   const [isSyncModalOpen, setIsSyncModalOpen] = useState<boolean>(false);
 
   const progressTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const prevProfileContextRef = useRef<string>('');
+  const objectUrlsRef = useRef<string[]>([]);
+
+  const revokeObjectUrls = () => {
+    for (const url of objectUrlsRef.current) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {}
+    }
+    objectUrlsRef.current = [];
+  };
 
   useEffect(() => {
     return () => {
       if (progressTimerRef.current) {
         clearInterval(progressTimerRef.current);
       }
+      revokeObjectUrls();
     };
   }, []);
 
+  useEffect(() => {
+    const contextKey = `${activeProfile?.id || ''}:${activeProfile?.taxYear || selectedTaxYear || ''}`;
+    if (prevProfileContextRef.current && prevProfileContextRef.current !== contextKey) {
+      revokeObjectUrls();
+      setHasUploaded(false);
+      setLastExtracted(null);
+      setCurrentFileName('');
+      setPreviewDocName('');
+      setCurrentConfidence(0);
+      setIsSyncModalOpen(false);
+      setScanProgress(0);
+    }
+    prevProfileContextRef.current = contextKey;
+  }, [activeProfile?.id, activeProfile?.taxYear, selectedTaxYear]);
+
+  useEffect(() => {
+    if (isScanning) return;
+    if (documents.length === 0) {
+      revokeObjectUrls();
+      setHasUploaded(false);
+      setLastExtracted(null);
+      setCurrentFileName('');
+      setPreviewDocName('');
+      setCurrentConfidence(0);
+      setIsSyncModalOpen(false);
+      return;
+    }
+    if (lastExtracted?.documentId && !documents.some((d) => d.id === lastExtracted.documentId)) {
+      revokeObjectUrls();
+      setHasUploaded(false);
+      setLastExtracted(null);
+      setCurrentFileName('');
+      setPreviewDocName('');
+      setCurrentConfidence(0);
+      setIsSyncModalOpen(false);
+    }
+  }, [documents, isScanning, lastExtracted?.documentId]);
+
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (isProfileLocked) {
+      toast.error('Hồ sơ đã khóa chỉnh sửa', 'Hồ sơ kỳ này đã nộp hoặc tiếp nhận chính thức nên không thể tải thêm chứng từ.');
+      e.target.value = '';
+      return;
+    }
     if (e.target.files && e.target.files[0]) {
       const file = e.target.files[0];
       setPreviewDocName(file.name);
@@ -95,9 +166,11 @@ export const OcrUploader: React.FC<OcrUploaderProps> = ({
         clearInterval(progressTimerRef.current);
       }
 
+      revokeObjectUrls();
       let localPreviewUrl = '';
       try {
         localPreviewUrl = URL.createObjectURL(file);
+        objectUrlsRef.current.push(localPreviewUrl);
       } catch {}
 
       try {
@@ -105,6 +178,10 @@ export const OcrUploader: React.FC<OcrUploaderProps> = ({
         formData.append('file', file);
         if (activeProfile?.id) {
           formData.append('profileId', activeProfile.id);
+        }
+        const effectiveTaxYear = activeProfile?.taxYear || selectedTaxYear;
+        if (effectiveTaxYear) {
+          formData.append('taxYear', String(effectiveTaxYear));
         }
         formData.append('docType', 'withholding_cert_form02');
 
@@ -152,10 +229,20 @@ export const OcrUploader: React.FC<OcrUploaderProps> = ({
         await refreshDocuments();
 
         const ext = res.data?.extractedData;
-        const rawConfidence = Number(res.data?.ocrConfidence || (ext?.confidence_score ? (ext.confidence_score > 1 ? ext.confidence_score : ext.confidence_score * 100) : 98.5));
+        const isFallbackResult = Boolean(ext?.is_fallback);
+        const rawConfidence = isFallbackResult
+          ? 0
+          : Number(
+              res.data?.ocrConfidence ??
+                (ext?.confidence_score !== undefined
+                  ? ext.confidence_score > 1
+                    ? ext.confidence_score
+                    : ext.confidence_score * 100
+                  : 0)
+            );
         const confidence = Math.round(rawConfidence * 10) / 10;
-        const grossIncome = Number(ext?.gross_income || 0);
-        const taxDeducted = Number(ext?.tax_deducted || 0);
+        const grossIncome = isFallbackResult ? 0 : Number(ext?.gross_income || 0);
+        const taxDeducted = isFallbackResult ? 0 : Number(ext?.tax_deducted || 0);
 
         const isImage = file.type.startsWith('image/') || /\.(jpg|jpeg|png)$/i.test(file.name);
         const defaultTier = isImage ? 'ai_vision' : 'pdf_text';
@@ -163,16 +250,20 @@ export const OcrUploader: React.FC<OcrUploaderProps> = ({
         const extractedResult: OcrExtractedResult = {
           fileName: res.data?.fileName || file.name,
           confidence,
-          companyName: ext?.issuer_name || 'Tổ chức Chi trả Thu nhập',
-          taxCode: ext?.tax_code_issuer || '',
+          companyName: isFallbackResult ? '' : (sanitizeOcrCompanyName(ext?.issuer_name) || ''),
+          taxCode: isFallbackResult ? '' : (ext?.tax_code_issuer || ''),
           totalIncome: grossIncome,
           taxWithheld: taxDeducted,
-          insuranceDeduction: ext?.insurance_deducted !== undefined ? Number(ext.insurance_deducted) : Math.round(grossIncome * 0.105),
+          insuranceDeduction: isFallbackResult
+            ? 0
+            : ext?.insurance_deducted !== undefined
+              ? Number(ext.insurance_deducted)
+              : 0,
           documentNumber: ext?.document_number,
           isDuplicate: Boolean(ext?.is_duplicate),
           duplicateWarning: ext?.duplicate_warning,
-          isFallback: Boolean(ext?.is_fallback),
-          extractionTier: ext?.extraction_tier || (ext?.is_fallback ? 'fallback_mock' : defaultTier),
+          isFallback: isFallbackResult,
+          extractionTier: ext?.extraction_tier || (isFallbackResult ? 'fallback_mock' : defaultTier),
           validationWarnings: ext?.validation_warnings || [],
           lowConfidenceFields: ext?.low_confidence_fields || [],
           documentId: res.data?.id,
@@ -189,7 +280,11 @@ export const OcrUploader: React.FC<OcrUploaderProps> = ({
         };
 
         setScanProgress(100);
-        setStatusText('Hoàn tất trích xuất dữ liệu chứng từ!');
+        setStatusText(
+          isFallbackResult
+            ? 'Chưa bóc tách được tự động — vui lòng nhập thủ công'
+            : 'Hoàn tất trích xuất dữ liệu chứng từ!'
+        );
         setCurrentFileName(extractedResult.fileName);
         setCurrentConfidence(extractedResult.confidence);
         setLastExtracted(extractedResult);
@@ -203,18 +298,24 @@ export const OcrUploader: React.FC<OcrUploaderProps> = ({
           clearInterval(progressTimerRef.current);
         }
         console.error('Lỗi xử lý upload OCR:', err);
+        const clientErr = err instanceof ApiClientError ? err : ApiClientError.fromError(err);
+        if (clientErr.statusCode >= 400 && clientErr.statusCode < 500 && clientErr.statusCode !== 408) {
+          toast.error('Không thể tải lên chứng từ', clientErr.message);
+          return;
+        }
+
         const isTimeout = err instanceof Error && (err.message.includes('quá thời gian chờ') || err.message.includes('timeout'));
         const fallbackWarning = isTimeout
-          ? 'Máy chủ mất nhiều thời gian hơn dự kiến để phân tích tệp ảnh lớn. Hệ thống đã kích hoạt chế độ nhập liệu an toàn. Vui lòng bấm "Đối soát & Sửa" để bổ sung số liệu.'
-          : 'Không thể bóc tách tự động do lỗi kết nối mạng hoặc định dạng ảnh. Vui lòng bấm "Đối soát & Sửa" để bổ sung số liệu.';
+          ? 'Máy chủ mất nhiều thời gian hơn dự kiến để phân tích tệp. Vui lòng xem chứng từ gốc và tự nhập số liệu đối soát thủ công.'
+          : 'Không thể bóc tách tự động do lỗi kết nối mạng hoặc dịch vụ AI OCR. Vui lòng xem tệp gốc và nhập số liệu thủ công.';
 
         setScanProgress(100);
-        setStatusText('Kích hoạt chế độ nhập liệu an toàn');
+        setStatusText('Chưa bóc tách được tự động — cần nhập thủ công');
 
         const fallbackResult: OcrExtractedResult = {
           fileName: file.name,
-          confidence: 80.0,
-          companyName: 'Đơn vị chi trả thu nhập (Cần rà soát)',
+          confidence: 0,
+          companyName: '',
           taxCode: '',
           totalIncome: 0,
           taxWithheld: 0,
@@ -225,90 +326,18 @@ export const OcrUploader: React.FC<OcrUploaderProps> = ({
           previewUrl: localPreviewUrl,
         };
         setCurrentFileName(file.name);
-        setCurrentConfidence(fallbackResult.confidence);
+        setCurrentConfidence(0);
         setLastExtracted(fallbackResult);
         setHasUploaded(true);
         if (onScanSuccess) {
           onScanSuccess(fallbackResult);
         }
       } finally {
+        e.target.value = '';
         setTimeout(() => {
           setIsScanning(false);
         }, 300);
       }
-    }
-  };
-
-  const handleDemoScan = async () => {
-    const demoName = 'Chung_tu_khau_tru_thue_FPT_2024.pdf';
-    setPreviewDocName(demoName);
-    setIsScanning(true);
-    setScanProgress(25);
-
-    try {
-      const blob = new Blob(['Chung tu khau tru thue TNCN dien tu FPT Corporation 2024'], { type: 'application/pdf' });
-      const demoFile = new File([blob], demoName, { type: 'application/pdf' });
-      const formData = new FormData();
-      formData.append('file', demoFile);
-      if (activeProfile?.id) {
-        formData.append('profileId', activeProfile.id);
-      }
-      formData.append('docType', 'withholding_cert_form02');
-
-      setScanProgress(65);
-      const res = await documentApi.uploadDocument(formData);
-      setScanProgress(95);
-
-      await refreshDocuments();
-
-      const ext = res.data?.extractedData;
-      const demoResult: OcrExtractedResult = {
-        fileName: res.data?.fileName || demoName,
-        confidence: Number(res.data?.ocrConfidence || 99.2),
-        companyName: ext?.issuer_name || 'Công ty Cổ phần FPT',
-        taxCode: ext?.tax_code_issuer || '0101248141',
-        totalIncome: Number(ext?.gross_income || 420000000),
-        taxWithheld: Number(ext?.tax_deducted || 58500000),
-        insuranceDeduction: 44100000,
-        extractionTier: ext?.extraction_tier || 'pdf_text',
-        isFallback: Boolean(ext?.is_fallback),
-        validationWarnings: ext?.validation_warnings || [],
-        lowConfidenceFields: ext?.low_confidence_fields || [],
-      };
-
-      setScanProgress(100);
-      setCurrentFileName(demoResult.fileName);
-      setCurrentConfidence(demoResult.confidence);
-      setLastExtracted(demoResult);
-      setHasUploaded(true);
-
-      if (onScanSuccess) {
-        onScanSuccess(demoResult);
-      }
-    } catch {
-      const fallbackResult: OcrExtractedResult = {
-        fileName: demoName,
-        confidence: 99.2,
-        companyName: 'Công ty Cổ phần FPT',
-        taxCode: '0101248141',
-        totalIncome: 420000000,
-        taxWithheld: 58500000,
-        insuranceDeduction: 44100000,
-        extractionTier: 'fallback_mock',
-        isFallback: true,
-      };
-      setScanProgress(100);
-      setCurrentFileName(demoName);
-      setCurrentConfidence(fallbackResult.confidence);
-      setLastExtracted(fallbackResult);
-      setHasUploaded(true);
-      if (onScanSuccess) {
-        onScanSuccess(fallbackResult);
-      }
-    } finally {
-      setTimeout(() => {
-        setIsScanning(false);
-      }, 400);
     }
   };
 
@@ -345,19 +374,6 @@ export const OcrUploader: React.FC<OcrUploaderProps> = ({
             </p>
           </div>
         </div>
-
-        {/* Quick Demo Scan Button */}
-        {!isScanning && (
-          <button
-            type="button"
-            onClick={handleDemoScan}
-            title="Thử nghiệm quét OCR tài liệu mẫu"
-            className="hidden sm:inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200/80 px-2.5 py-1 rounded-lg transition-all cursor-pointer shrink-0"
-          >
-            <Scan className="w-3.5 h-3.5" />
-            <span>Quét thử mẫu</span>
-          </button>
-        )}
       </div>
 
       {/* 2. SCANNING STATE: Animated Scanner Bar + Progress bar + Scanning document preview */}
@@ -423,7 +439,7 @@ export const OcrUploader: React.FC<OcrUploaderProps> = ({
                     Mã số thuế Tổ chức chi trả:
                   </span>
                   <span className="font-mono font-bold text-xs">
-                    {scanProgress >= 30 ? '0101248141 - CQT TP. Hà Nội' : 'Đang quét ký tự quang học...'}
+                    {scanProgress >= 30 ? 'Đang đối chiếu định dạng MST...' : 'Đang quét ký tự quang học...'}
                   </span>
                 </div>
 
@@ -434,7 +450,7 @@ export const OcrUploader: React.FC<OcrUploaderProps> = ({
                     Tổng thu nhập chịu thuế:
                   </span>
                   <span className="font-mono font-bold text-xs">
-                    {scanProgress >= 55 ? '420.000.000 VNĐ' : 'Đang bóc tách số liệu...'}
+                    {scanProgress >= 55 ? 'Đang trích xuất số liệu thu nhập...' : 'Đang phân tích vùng bảng...'}
                   </span>
                 </div>
 
@@ -445,7 +461,7 @@ export const OcrUploader: React.FC<OcrUploaderProps> = ({
                     Số thuế TNCN đã khấu trừ:
                   </span>
                   <span className="font-mono font-bold text-xs">
-                    {scanProgress >= 75 ? '58.500.000 VNĐ' : 'Đang đối chiếu hóa đơn...'}
+                    {scanProgress >= 75 ? 'Đang đối chiếu chỉ tiêu thuế...' : 'Đang đọc mục khấu trừ...'}
                   </span>
                 </div>
 
@@ -456,7 +472,7 @@ export const OcrUploader: React.FC<OcrUploaderProps> = ({
                     Chữ ký số & Tính toàn vẹn:
                   </span>
                   <span className="font-mono font-bold text-xs">
-                    {scanProgress >= 90 ? 'Ký số CA Hợp lệ • TT78' : 'Kiểm tra chữ ký số...'}
+                    {scanProgress >= 90 ? 'Đang xác thực dữ liệu tệp...' : 'Kiểm tra cấu trúc chứng từ...'}
                   </span>
                 </div>
               </div>
@@ -487,15 +503,21 @@ export const OcrUploader: React.FC<OcrUploaderProps> = ({
             </span>
           </div>
 
-          {/* 4. Actions Row */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
             <div className="flex items-center gap-2.5">
-              <label className="bg-[#046a4e] hover:bg-[#03543e] active:scale-[0.99] text-white text-xs font-semibold px-4 py-2 rounded-xl transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer">
-                <FileText className="w-3.5 h-3.5 text-emerald-100" />
-                <span>Chọn file PDF/Ảnh từ máy tính</span>
+              <label
+                className={`text-xs font-semibold px-4 py-2 rounded-xl transition-all shadow-2xs flex items-center gap-1.5 ${
+                  isProfileLocked
+                    ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                    : 'bg-[#046a4e] hover:bg-[#03543e] active:scale-[0.99] text-white cursor-pointer'
+                }`}
+              >
+                <FileText className={`w-3.5 h-3.5 ${isProfileLocked ? 'text-slate-400' : 'text-emerald-100'}`} />
+                <span>{isProfileLocked ? 'Hồ sơ đã khóa tải chứng từ' : 'Chọn file PDF/Ảnh từ máy tính'}</span>
                 <input
                   type="file"
                   accept=".pdf,.jpg,.jpeg,.png,.xml"
+                  disabled={isProfileLocked}
                   onChange={handleFileUpload}
                   className="hidden"
                 />
@@ -503,8 +525,13 @@ export const OcrUploader: React.FC<OcrUploaderProps> = ({
 
               <button
                 type="button"
+                disabled={isProfileLocked}
                 onClick={onOpenMobileCamera}
-                className="bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs font-semibold px-3.5 py-2 rounded-xl transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer"
+                className={`border border-slate-200 text-xs font-semibold px-3.5 py-2 rounded-xl transition-all shadow-2xs flex items-center gap-1.5 ${
+                  isProfileLocked
+                    ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                    : 'bg-white hover:bg-slate-50 text-slate-700 cursor-pointer'
+                }`}
               >
                 <Smartphone className="w-3.5 h-3.5 text-slate-500" />
                 <span>Chụp từ eTax Mobile</span>
@@ -512,29 +539,40 @@ export const OcrUploader: React.FC<OcrUploaderProps> = ({
             </div>
 
             <span className="text-slate-400 text-xs italic">
-              Kéo thả file trực tiếp vào đây
+              {isProfileLocked ? 'Hồ sơ đã nộp chính thức — chỉ xem' : 'Kéo thả file trực tiếp vào đây'}
             </span>
           </div>
 
           {/* 5. Scanned File Status Strip */}
           {hasUploaded && (
             <div className="space-y-2">
-              <div className="bg-[#eefbf6] border border-emerald-200/90 rounded-xl p-2.5 px-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div
+                className={`border rounded-xl p-2.5 px-3.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
+                  lastExtracted?.isFallback || currentConfidence <= 0
+                    ? 'bg-amber-50/90 border-amber-300'
+                    : 'bg-[#eefbf6] border-emerald-200/90'
+                }`}
+              >
                 <div className="flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                  {lastExtracted?.isFallback || currentConfidence <= 0 ? (
+                    <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+                  )}
                   <span className="font-semibold text-slate-800">
-                    Đã quét thành công: {currentFileName}
+                    {lastExtracted?.isFallback || currentConfidence <= 0
+                      ? `Chưa bóc tách được tự động (cần nhập thủ công): ${currentFileName}`
+                      : `Đã quét chứng từ: ${currentFileName}`}
                   </span>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {/* Badge Nguồn bóc tách (extractionTier) */}
-                  {lastExtracted?.extractionTier === 'pdf_text' ? (
+                  {lastExtracted?.extractionTier === 'pdf_text' && !lastExtracted?.isFallback ? (
                     <span className="bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-1">
                       <FileText className="w-2.5 h-2.5 text-emerald-700" />
                       <span>PDF Văn bản (Digital)</span>
                     </span>
-                  ) : lastExtracted?.extractionTier === 'ai_vision' ? (
+                  ) : lastExtracted?.extractionTier === 'ai_vision' && !lastExtracted?.isFallback ? (
                     <span className="bg-purple-100 text-purple-800 border border-purple-300 text-[10px] font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-1">
                       <Sparkles className="w-2.5 h-2.5 text-purple-600" />
                       <span>AI Vision (Gemini)</span>
@@ -542,15 +580,20 @@ export const OcrUploader: React.FC<OcrUploaderProps> = ({
                   ) : (
                     <span className="bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-1">
                       <ShieldAlert className="w-2.5 h-2.5 text-amber-700" />
-                      <span>Chế độ Dự phòng</span>
+                      <span>Cần nhập thủ công</span>
                     </span>
                   )}
 
-                  {/* Độ tin cậy */}
-                  <span className="bg-blue-100 text-blue-800 text-[10px] font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-1">
-                    <Zap className="w-2.5 h-2.5 text-blue-600 fill-blue-600" />
-                    <span>Độ tin cậy {currentConfidence}%</span>
-                  </span>
+                  {!lastExtracted?.isFallback && currentConfidence > 0 ? (
+                    <span className="bg-blue-100 text-blue-800 text-[10px] font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-1">
+                      <Zap className="w-2.5 h-2.5 text-blue-600 fill-blue-600" />
+                      <span>Độ tin cậy {currentConfidence}%</span>
+                    </span>
+                  ) : (
+                    <span className="bg-rose-100 text-rose-800 text-[10px] font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-1">
+                      <span>Chưa đọc được số liệu (0%)</span>
+                    </span>
+                  )}
 
                   {/* Nút Xem bản scan */}
                   {onViewScan && (
@@ -564,26 +607,59 @@ export const OcrUploader: React.FC<OcrUploaderProps> = ({
                     </button>
                   )}
 
-                  {/* Nút Đối chiếu thông tin cá nhân NNT */}
-                  <button
-                    type="button"
-                    onClick={() => setIsSyncModalOpen(true)}
-                    className="text-emerald-800 hover:text-emerald-950 font-semibold flex items-center gap-1 cursor-pointer transition-colors bg-emerald-100/70 hover:bg-emerald-100 border border-emerald-300 px-2 py-0.5 rounded-md text-[11px] shadow-2xs"
-                    title="Đối chiếu và chọn đồng bộ thông tin cá nhân người nộp thuế vào hồ sơ"
-                  >
-                    <UserCheck className="w-3 h-3 text-emerald-700" />
-                    <span>Đối chiếu NNT</span>
-                  </button>
+                  {!isProfileLocked && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setIsSyncModalOpen(true)}
+                        className="text-emerald-800 hover:text-emerald-950 font-semibold flex items-center gap-1 cursor-pointer transition-colors bg-emerald-100/70 hover:bg-emerald-100 border border-emerald-300 px-2 py-0.5 rounded-md text-[11px] shadow-2xs"
+                        title="Đối chiếu và chọn đồng bộ thông tin cá nhân người nộp thuế vào hồ sơ"
+                      >
+                        <UserCheck className="w-3 h-3 text-emerald-700" />
+                        <span>Đối chiếu NNT</span>
+                      </button>
 
-                  {/* Nút Đối soát & Sửa */}
-                  <button
-                    type="button"
-                    onClick={handleEditClick}
-                    className="text-emerald-700 hover:text-emerald-900 font-semibold flex items-center gap-1 cursor-pointer transition-colors bg-white hover:bg-emerald-50 border border-emerald-300 px-2 py-0.5 rounded-md text-[11px] shadow-2xs"
-                  >
-                    <Edit3 className="w-3 h-3 text-emerald-700" />
-                    <span>Đối soát & Sửa</span>
-                  </button>
+                      <button
+                        type="button"
+                        onClick={handleEditClick}
+                        className="text-emerald-700 hover:text-emerald-900 font-semibold flex items-center gap-1 cursor-pointer transition-colors bg-white hover:bg-emerald-50 border border-emerald-300 px-2 py-0.5 rounded-md text-[11px] shadow-2xs"
+                      >
+                        <Edit3 className="w-3 h-3 text-emerald-700" />
+                        <span>Đối soát &amp; Sửa</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const docId = lastExtracted?.documentId;
+                          if (!docId) {
+                            setHasUploaded(false);
+                            setLastExtracted(null);
+                            setCurrentFileName('');
+                            setPreviewDocName('');
+                            setCurrentConfidence(0);
+                            return;
+                          }
+                          try {
+                            await removeDocument(docId);
+                            setHasUploaded(false);
+                            setLastExtracted(null);
+                            setCurrentFileName('');
+                            setPreviewDocName('');
+                            setCurrentConfidence(0);
+                            toast.success('Đã xóa chứng từ vừa quét khỏi hồ sơ kỳ hiện tại.');
+                          } catch {
+                            toast.error('Không thể xóa chứng từ', 'Vui lòng thử lại.');
+                          }
+                        }}
+                        className="text-rose-700 hover:text-rose-900 font-semibold flex items-center gap-1 cursor-pointer transition-colors bg-white hover:bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-md text-[11px] shadow-2xs"
+                        title="Xóa chứng từ này khỏi kỳ quyết toán"
+                      >
+                        <Trash2 className="w-3 h-3 text-rose-600" />
+                        <span>Xóa chứng từ</span>
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
 
